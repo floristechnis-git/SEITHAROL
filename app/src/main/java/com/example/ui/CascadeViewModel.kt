@@ -145,10 +145,12 @@ class CascadeViewModel(
 
     private fun enrichTrackStatus(track: Track, likedIds: Set<String>, downloadedMap: Map<String, Track>): Track {
         val dl = downloadedMap[track.id]
+        val canUseDownload = dl == null || track.preferredAudioLanguage.isBlank() ||
+            dl.preferredAudioLanguage == track.preferredAudioLanguage
         return track.copy(
             isLiked = likedIds.contains(track.id),
-            isDownloaded = dl != null || track.isDownloaded,
-            localPath = dl?.localPath ?: track.localPath,
+            isDownloaded = (dl != null && canUseDownload) || track.isDownloaded,
+            localPath = (dl?.localPath.takeIf { canUseDownload }) ?: track.localPath,
             genre = if (track.genre.equals("YouTube Video", ignoreCase = true) || track.album.equals("YouTube Video", ignoreCase = true)) "YouTube Video" else track.genre
         )
     }
@@ -1538,7 +1540,10 @@ class CascadeViewModel(
             it.title.equals(track.title, ignoreCase = true) &&
                 (track.artist.isBlank() || it.artist.contains(track.artist, ignoreCase = true) || track.artist.contains(it.artist, ignoreCase = true))
         }
-        val canUseLocalMatch = dlMatch != null && (
+        val isRequestedMovie = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)
+        val hasMatchingAudioLanguage = !isRequestedMovie || track.preferredAudioLanguage.isBlank() ||
+            dlMatch?.preferredAudioLanguage == track.preferredAudioLanguage
+        val canUseLocalMatch = dlMatch != null && hasMatchingAudioLanguage && (
             !track.isVideoTrack ||
                 isOfflineMode.value ||
                 dlMatch.localPath?.endsWith(".mp4", ignoreCase = true) == true

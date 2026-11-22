@@ -20,8 +20,9 @@ object BirthdayNotificationScheduler {
 
     /**
      * Calculates the next occurrence of the birthday at exactly 05:30:00 AM.
-     * If 5:30 AM today has not yet passed, targets today.
+     * If 5:30 AM today is the actual birthday AND has not yet passed, targets today.
      * Otherwise, targets next year's birthday at 5:30 AM.
+     * Returns -1 if the calculated trigger is in the past (birthday was today but already passed this year).
      */
     fun calculateNextBirthdayTriggerMillis(month: Int, day: Int): Long {
         val now = Calendar.getInstance()
@@ -37,6 +38,15 @@ object BirthdayNotificationScheduler {
             }
         }
         return target.timeInMillis
+    }
+
+    /**
+     * Returns true only if today (in the device's local timezone) matches the given month/day.
+     * Used to guard against stale alarms re-firing after reinstall on a non-birthday day.
+     */
+    fun isTodayBirthday(month: Int, day: Int): Boolean {
+        val now = Calendar.getInstance()
+        return now.get(Calendar.MONTH) + 1 == month && now.get(Calendar.DAY_OF_MONTH) == day
     }
 
     /**

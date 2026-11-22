@@ -322,7 +322,8 @@ fun TrackEntity.toDomain() = Track(
     loudnessGainDb = loudnessGainDb,
     audioUrl = audioUrl,
     itag = itag,
-    codec = codec
+    codec = codec,
+    preferredAudioLanguage = preferredAudioLanguage
 )
 
 fun PlayHistoryEntity.toDomain() = Track(
@@ -353,7 +354,8 @@ fun Track.toEntity() = TrackEntity(
     loudnessGainDb = loudnessGainDb,
     audioUrl = audioUrl,
     itag = itag,
-    codec = codec
+    codec = codec,
+    preferredAudioLanguage = preferredAudioLanguage
 )
 
 class DownloadRepository(

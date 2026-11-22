@@ -2965,7 +2965,7 @@ fun SeitharolFullscreenVideoModal(
         }
     }
 
-    val drawerHeightPx: Float = with(density) { 268.dp.toPx() }
+    val drawerHeightPx: Float = with(density) { 330.dp.toPx() }
     val dismissThresholdPx: Float = with(density) { 120.dp.toPx() }
 
     Box(
@@ -3612,8 +3612,23 @@ fun SeitharolFullscreenVideoModal(
                     }
                 }
 
-                // Dribbble-Grade Smooth Finger-Tracked Related Videos Bottom Sheet (slides smoothly with finger + spring physics)
+                // YouTube-Grade Smooth Finger-Tracked Related Videos Drawer with Darkened Background
                 if (drawerProgress.value > 0.005f) {
+                    // Darkened background behind the drawer (YouTube style)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(28f)
+                            .graphicsLayer { alpha = (drawerProgress.value * 1.35f).coerceIn(0f, 1f) }
+                            .background(Color.Black.copy(alpha = 0.70f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                animateDrawerTo(false)
+                            }
+                    )
+
                     Surface(
                         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                         color = Color(0xF5101216),
@@ -3645,19 +3660,20 @@ fun SeitharolFullscreenVideoModal(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .navigationBarsPadding()
-                                .padding(top = 10.dp, bottom = 14.dp)
+                                .padding(top = 8.dp, bottom = 12.dp)
                         ) {
-                            // Centered Dribbble-style pill drag handle
+                            // Centered pill drag handle
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterHorizontally)
-                                    .padding(bottom = 10.dp)
-                                    .width(38.dp)
+                                    .padding(bottom = 8.dp)
+                                    .width(36.dp)
                                     .height(4.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.30f))
+                                    .background(Color.White.copy(alpha = 0.35f))
                             )
 
+                            // YouTube-style Header: "More videos" title, Autoplay, and prominent Close Cross "✕"
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3670,7 +3686,7 @@ fun SeitharolFullscreenVideoModal(
                                     color = Color.White,
                                     fontFamily = SyneFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
+                                    fontSize = 16.sp
                                 )
 
                                 Row(
@@ -3692,27 +3708,65 @@ fun SeitharolFullscreenVideoModal(
                                         )
                                     }
 
+                                    // Prominent Close Cross button
                                     IconButton(
                                         onClick = { animateDrawerTo(false) },
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(34.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Close More Videos",
-                                            tint = Color.White.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(18.dp)
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(10.dp))
+                            // YouTube-style Horizontal Filter Tags (Chips)
+                            var selectedDrawerTag by remember { mutableStateOf("All") }
+                            val isMovieContent = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)
+                            val drawerTags = remember(track.genre, track.artist) {
+                                listOfNotNull(
+                                    "All",
+                                    if (isMovieContent) "Movies & Series" else "From your search",
+                                    "Related",
+                                    if (track.artist.isNotBlank()) "From ${track.artist.take(16)}" else null,
+                                    "Recommended"
+                                ).distinct()
+                            }
+
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp, bottom = 12.dp)
+                            ) {
+                                items(drawerTags) { tag ->
+                                    val isSelected = tag == selectedDrawerTag
+                                    Surface(
+                                        onClick = { selectedDrawerTag = tag },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            color = if (isSelected) Color.Black else Color.White,
+                                            fontSize = 12.sp,
+                                            fontFamily = OutfitFontFamily,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
 
                             if (relatedSuggestions.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(120.dp),
+                                        .height(140.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Row(
@@ -3735,12 +3789,12 @@ fun SeitharolFullscreenVideoModal(
                             } else {
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = 18.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     items(relatedSuggestions, key = { "fs_sug_${it.id}" }) { sugTrack ->
                                         Column(
                                             modifier = Modifier
-                                                .width(196.dp)
+                                                .width(235.dp)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .clickable {
                                                     animateDrawerTo(false)
@@ -3751,11 +3805,12 @@ fun SeitharolFullscreenVideoModal(
                                                     viewModel.playQueue(videoQueue, targetIdx, isPlaylist = true)
                                                 }
                                         ) {
+                                            // Big 16:9 Thumbnail with Rounded Corners & Duration badge
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .aspectRatio(16f / 9f)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(12.dp))
                                                     .background(Color(0xFF1F2229))
                                             ) {
                                                 AsyncImage(
@@ -3770,41 +3825,66 @@ fun SeitharolFullscreenVideoModal(
                                                 if (sugTrack.durationMs > 0L) {
                                                     Surface(
                                                         shape = RoundedCornerShape(4.dp),
-                                                        color = Color.Black.copy(alpha = 0.84f),
+                                                        color = Color.Black.copy(alpha = 0.85f),
                                                         modifier = Modifier
                                                             .align(Alignment.BottomEnd)
-                                                            .padding(5.dp)
+                                                            .padding(6.dp)
                                                     ) {
                                                         Text(
                                                             text = sugTrack.durationFormatted,
                                                             color = Color.White,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                         )
                                                     }
                                                 }
                                             }
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            Text(
-                                                text = sugTrack.title,
-                                                color = Color.White,
-                                                fontFamily = OutfitFontFamily,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 12.5.sp,
-                                                lineHeight = 15.5.sp,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = sugTrack.artist,
-                                                color = Color.White.copy(alpha = 0.64f),
-                                                fontFamily = OutfitFontFamily,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            // Channel icon + 2-line title & metadata (YouTube layout)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color.White.copy(alpha = 0.15f),
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .padding(top = 2.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Tv,
+                                                            contentDescription = null,
+                                                            tint = Color.White.copy(alpha = 0.85f),
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = sugTrack.title,
+                                                        color = Color.White,
+                                                        fontFamily = OutfitFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 13.sp,
+                                                        lineHeight = 16.5.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = sugTrack.artist,
+                                                        color = Color.White.copy(alpha = 0.68f),
+                                                        fontFamily = OutfitFontFamily,
+                                                        fontSize = 11.5.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -4446,17 +4526,32 @@ fun PlayerRelatedModalSheet(
             decorFitsSystemWindows = false
         )
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { translationY = relatedDragOffsetY.value },
-            color = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onBackground
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Darkened background behind the related sheet (YouTube style)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.70f))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() }
+                    ) { onDismiss() }
+            )
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.88f)
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer { translationY = relatedDragOffsetY.value },
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shadowElevation = 24.dp
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(top = 8.dp)
                     .testTag("player_related_modal")
@@ -4544,10 +4639,10 @@ fun PlayerRelatedModalSheet(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    imageVector = Icons.Default.Close,
                                     contentDescription = "Close Related",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -5247,6 +5342,7 @@ fun PlayerRelatedModalSheet(
                 }
             }
             }
+        }
         }
     }
 

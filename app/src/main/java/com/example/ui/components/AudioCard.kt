@@ -236,6 +236,206 @@ fun TrackCard(
         border = cardBorder,
         shape = RoundedCornerShape(16.dp)
     ) {
+        val isVideoCard = track.isVideoTrack
+
+        if (isVideoCard) {
+            // ── STACKED CARD for 16:9 content (Movies / YouTube) ──────────────
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 0.dp, vertical = 0.dp)
+                    .fillMaxWidth()
+            ) {
+                // Big 16:9 thumbnail on top
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val upgradedArt = com.example.data.remote.InnerTubeResolver.upgradeThumbnailUrl(track.artUrl)
+                    UniversalMediaThumbnail(
+                        artUrl = upgradedArt,
+                        localPath = track.localPath,
+                        isVideo = true,
+                        contentDescription = "Cover for ${track.title}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (isPlaying) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0x99000000)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = "Now playing",
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    } else {
+                        // Center play badge
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.52f),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Play Video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+                    // Duration pill — bottom right
+                    if (track.durationMs > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = Color.Black.copy(alpha = 0.80f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                        ) {
+                            Text(
+                                text = track.durationFormatted,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Text area below thumbnail
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                ) {
+                    // Title — full width, up to 2 lines
+                    Text(
+                        text = track.title,
+                        color = SeitharolTextPrimary,
+                        fontSize = 14.5.sp,
+                        lineHeight = 19.sp,
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = if (isPlaying || isHighlightedOfficial) FontWeight.Bold else FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 4.dp)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    // Metadata row + Like + More in same line
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (track.isDownloaded) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Downloaded",
+                                tint = Color(0xFF00C853),
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .padding(end = 3.dp)
+                            )
+                        }
+                        Text(
+                            text = subtitleText ?: "${track.artist} • ${track.durationFormatted}",
+                            color = SeitharolTextSecondary,
+                            fontSize = 12.sp,
+                            fontFamily = OutfitFontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        // Like + 3-dot pill (same as music row, just relocated here)
+                        Surface(
+                            onClick = {
+                                dismissKeyboardIfOpen()
+                                onLikeClick()
+                            },
+                            shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 0.dp, bottomEnd = 0.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("track_like_btn_${track.id}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (track.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = if (track.isLiked) "Unlike" else "Like",
+                                    tint = if (track.isLiked) SeitharolRedHeart else SeitharolTextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        )
+                        Box {
+                            Surface(
+                                onClick = {
+                                    dismissKeyboardIfOpen()
+                                    if (onOptionsClick != null) onOptionsClick() else showMenu = true
+                                },
+                                shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 10.dp, bottomEnd = 10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "More actions",
+                                        tint = SeitharolTextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            // Reuse the same dropdown menu (defined below in Row-layout path)
+                            VideoStackedDropdownMenu(
+                                track = track,
+                                showMenu = showMenu,
+                                onDismiss = { showMenu = false },
+                                dismissKeyboardIfOpen = dismissKeyboardIfOpen,
+                                onTrackClick = onTrackClick,
+                                onPlayNextClick = onPlayNextClick,
+                                onAddToQueueClick = onAddToQueueClick,
+                                onAddToPlaylistClick = onAddToPlaylistClick,
+                                onGoToArtistClick = onGoToArtistClick,
+                                onStartRadioClick = onStartRadioClick,
+                                onShareClick = onShareClick,
+                                onRemoveFromPlaylistClick = onRemoveFromPlaylistClick,
+                                onRemoveFromHistoryClick = onRemoveFromHistoryClick,
+                                onRemoveDownloadClick = onRemoveDownloadClick,
+                                showDownloadFormatSheet = showDownloadFormatSheet,
+                                onShowDownloadFormatSheet = { showDownloadFormatSheet = true },
+                                hasRequestedDownload = hasRequestedDownload,
+                                onSetHasRequestedDownload = { hasRequestedDownload = it },
+                                onDownloadClick = onDownloadClick,
+                                isVideoCard = true
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // ── STANDARD ROW for music (unchanged) ───────────────────────────
         Row(
             modifier = Modifier
                 .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -253,27 +453,18 @@ fun TrackCard(
                 )
             }
 
-            val isVideoCard = track.isVideoTrack
             Box(
-                modifier = if (isVideoCard) {
-                    Modifier
-                        .width(126.dp)
-                        .height(72.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                } else {
-                    Modifier
+                modifier = Modifier
                         .size(50.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                },
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
                 val upgradedArt = com.example.data.remote.InnerTubeResolver.upgradeThumbnailUrl(track.artUrl)
                 UniversalMediaThumbnail(
                     artUrl = upgradedArt,
                     localPath = track.localPath,
-                    isVideo = isVideoCard,
+                    isVideo = false,
                     contentDescription = "Cover for ${track.title}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -291,40 +482,6 @@ fun TrackCard(
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
-                    }
-                } else if (isVideoCard) {
-                    // Center Play badge + Bottom-right duration pill (no MP4/VIDEO tag on video thumbnails)
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Play Video",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    if (track.durationMs > 0L) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = Color.Black.copy(alpha = 0.80f),
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(4.dp)
-                        ) {
-                            Text(
-                                text = track.durationFormatted,
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontFamily = OutfitFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -418,269 +575,31 @@ fun TrackCard(
                     }
                 }
 
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
-                    modifier = Modifier
-                        .widthIn(min = 240.dp, max = 295.dp)
-                        .background(MaterialTheme.colorScheme.surface)
-                ) {
-                    // Full untruncated Song / Video Title + Artist header inside 3-dot popup
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = track.title,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontFamily = SyneFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            lineHeight = 18.sp,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${track.artist} • ${track.durationFormatted}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = OutfitFontFamily,
-                            fontSize = 11.5.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    DropdownMenuItem(
-                        text = { Text("Play Now", color = MaterialTheme.colorScheme.onSurface) },
-                        leadingIcon = {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        onClick = {
-                            showMenu = false
-                            dismissKeyboardIfOpen()
-                            onTrackClick()
-                        }
-                    )
-
-                    if (onPlayNextClick != null) {
-                        DropdownMenuItem(
-                            text = { Text("Play Next", color = MaterialTheme.colorScheme.onSurface) },
-                            leadingIcon = {
-                                Icon(Icons.Default.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                onPlayNextClick()
-                            }
-                        )
-                    }
-
-                    if (onAddToQueueClick != null) {
-                        DropdownMenuItem(
-                            text = { Text("Add to Queue", color = MaterialTheme.colorScheme.onSurface) },
-                            leadingIcon = {
-                                Icon(Icons.Default.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                onAddToQueueClick()
-                            }
-                        )
-                    }
-
-                    if (!track.isLocalOnlyTrack) {
-                        DropdownMenuItem(
-                            text = { Text("Start Radio Mix", color = MaterialTheme.colorScheme.onSurface) },
-                            leadingIcon = {
-                                Icon(Icons.Default.Radio, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                if (onStartRadioClick != null) {
-                                    onStartRadioClick()
-                                } else {
-                                    onTrackClick()
-                                }
-                            }
-                        )
-                    }
-
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (track.isLiked) "Remove from Liked Songs" else "Save to Liked Songs",
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (track.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (track.isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            dismissKeyboardIfOpen()
-                            onLikeClick()
-                        }
-                    )
-
-                    if (onAddToPlaylistClick != null) {
-                        DropdownMenuItem(
-                            text = { Text("Add to Playlist", color = MaterialTheme.colorScheme.onSurface) },
-                            leadingIcon = {
-                                Icon(Icons.Default.PlaylistAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                onAddToPlaylistClick()
-                            }
-                        )
-                    }
-
-                    if (onGoToArtistClick != null && track.isNavigableArtist) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (track.isVideoTrack) "Visit Channel" else "Go to Artist",
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (track.isVideoTrack) Icons.Default.Tv else Icons.Default.Person,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                onGoToArtistClick(track.artist)
-                            }
-                        )
-                    }
-
-                    if (track.isDownloaded) {
-                        if (onRemoveDownloadClick != null) {
-                            DropdownMenuItem(
-                                text = { Text("Remove Offline Copy", color = SeitharolRedHeart) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = SeitharolRedHeart)
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    dismissKeyboardIfOpen()
-                                    onRemoveDownloadClick.invoke()
-                                }
-                            )
-                        }
-                    } else if (!track.isLocalOnlyTrack) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Download (Format & Quality)",
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.CloudDownload,
-                                    contentDescription = "Download Options",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                showDownloadFormatSheet = true
-                            }
-                        )
-                        if (track.isVideoTrack) {
-                            DropdownMenuItem(
-                                text = { Text("Quick Download Video (MP4)", color = MaterialTheme.colorScheme.onSurface) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Videocam,
-                                        contentDescription = "Download Video (MP4)",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    dismissKeyboardIfOpen()
-                                    hasRequestedDownload = true
-                                    onDownloadClick(DownloadTier.VIDEO_MP4)
-                                }
-                            )
-                        }
-                    }
-
-                    if (!track.isLocalOnlyTrack) {
-                        DropdownMenuItem(
-                            text = { Text("Share", color = MaterialTheme.colorScheme.onSurface) },
-                            leadingIcon = {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                if (onShareClick != null) {
-                                    onShareClick()
-                                } else {
-                                    runCatching {
-                                        val shareMsg = SeitharolDeepLinkHelper.buildTrackShareMessage(track)
-                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, shareMsg)
-                                        }
-                                        context.startActivity(Intent.createChooser(sendIntent, "Share Track"))
-                                    }
-                                }
-                            }
-                        )
-                    }
-
-                    if (onRemoveFromPlaylistClick != null) {
-                        DropdownMenuItem(
-                            text = { Text("Remove from Playlist", color = SeitharolRedHeart) },
-                            leadingIcon = {
-                                Icon(Icons.Default.RemoveCircleOutline, contentDescription = null, tint = SeitharolRedHeart)
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                onRemoveFromPlaylistClick()
-                            }
-                        )
-                    }
-
-                    if (onRemoveFromHistoryClick != null) {
-                        DropdownMenuItem(
-                            text = { Text("Remove from History", color = SeitharolRedHeart) },
-                            leadingIcon = {
-                                Icon(Icons.Default.HistoryToggleOff, contentDescription = null, tint = SeitharolRedHeart)
-                            },
-                            onClick = {
-                                showMenu = false
-                                dismissKeyboardIfOpen()
-                                onRemoveFromHistoryClick()
-                            }
-                        )
-                    }
-                }
+                VideoStackedDropdownMenu(
+                    track = track,
+                    showMenu = showMenu,
+                    onDismiss = { showMenu = false },
+                    dismissKeyboardIfOpen = dismissKeyboardIfOpen,
+                    onTrackClick = onTrackClick,
+                    onPlayNextClick = onPlayNextClick,
+                    onAddToQueueClick = onAddToQueueClick,
+                    onAddToPlaylistClick = onAddToPlaylistClick,
+                    onGoToArtistClick = onGoToArtistClick,
+                    onStartRadioClick = onStartRadioClick,
+                    onShareClick = onShareClick,
+                    onRemoveFromPlaylistClick = onRemoveFromPlaylistClick,
+                    onRemoveFromHistoryClick = onRemoveFromHistoryClick,
+                    onRemoveDownloadClick = onRemoveDownloadClick,
+                    showDownloadFormatSheet = showDownloadFormatSheet,
+                    onShowDownloadFormatSheet = { showDownloadFormatSheet = true },
+                    hasRequestedDownload = hasRequestedDownload,
+                    onSetHasRequestedDownload = { hasRequestedDownload = it },
+                    onDownloadClick = onDownloadClick,
+                    isVideoCard = false
+                )
             }
         }
+        } // end else (music row)
     }
 
     if (showDownloadFormatSheet) {
@@ -692,6 +611,175 @@ fun TrackCard(
                 onDownloadClick(chosenTier)
             }
         )
+    }
+}
+
+@Composable
+private fun VideoStackedDropdownMenu(
+    track: Track,
+    showMenu: Boolean,
+    onDismiss: () -> Unit,
+    dismissKeyboardIfOpen: () -> Unit,
+    onTrackClick: () -> Unit,
+    onPlayNextClick: (() -> Unit)?,
+    onAddToQueueClick: (() -> Unit)?,
+    onAddToPlaylistClick: (() -> Unit)?,
+    onGoToArtistClick: ((String) -> Unit)?,
+    onStartRadioClick: (() -> Unit)?,
+    onShareClick: (() -> Unit)?,
+    onRemoveFromPlaylistClick: (() -> Unit)?,
+    onRemoveFromHistoryClick: (() -> Unit)?,
+    onRemoveDownloadClick: (() -> Unit)?,
+    showDownloadFormatSheet: Boolean,
+    onShowDownloadFormatSheet: () -> Unit,
+    hasRequestedDownload: Boolean,
+    onSetHasRequestedDownload: (Boolean) -> Unit,
+    onDownloadClick: (DownloadTier) -> Unit,
+    isVideoCard: Boolean
+) {
+    val context = LocalContext.current
+    DropdownMenu(
+        expanded = showMenu,
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .widthIn(min = 240.dp, max = 295.dp)
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = track.title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontFamily = SyneFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "${track.artist} • ${track.durationFormatted}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = OutfitFontFamily,
+                fontSize = 11.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+        DropdownMenuItem(
+            text = { Text("Play Now", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary) },
+            onClick = { onDismiss(); dismissKeyboardIfOpen(); onTrackClick() }
+        )
+        if (onPlayNextClick != null) {
+            DropdownMenuItem(
+                text = { Text("Play Next", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(Icons.Default.PlaylistPlay, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); onPlayNextClick() }
+            )
+        }
+        if (onAddToQueueClick != null) {
+            DropdownMenuItem(
+                text = { Text("Add to Queue", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(Icons.Default.QueueMusic, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); onAddToQueueClick() }
+            )
+        }
+        if (!track.isLocalOnlyTrack) {
+            DropdownMenuItem(
+                text = { Text("Start Radio Mix", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(Icons.Default.Radio, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); if (onStartRadioClick != null) onStartRadioClick() else onTrackClick() }
+            )
+        }
+        DropdownMenuItem(
+            text = { Text(if (track.isLiked) "Remove from Liked Songs" else "Save to Liked Songs", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (track.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = null,
+                    tint = if (track.isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            onClick = { onDismiss(); dismissKeyboardIfOpen(); onTrackClick() }
+        )
+        if (onAddToPlaylistClick != null) {
+            DropdownMenuItem(
+                text = { Text("Add to Playlist", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); onAddToPlaylistClick() }
+            )
+        }
+        if (onGoToArtistClick != null && track.isNavigableArtist) {
+            DropdownMenuItem(
+                text = { Text(if (isVideoCard) "Visit Channel" else "Go to Artist", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(if (isVideoCard) Icons.Default.Tv else Icons.Default.Person, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); onGoToArtistClick(track.artist) }
+            )
+        }
+        if (track.isDownloaded) {
+            if (onRemoveDownloadClick != null) {
+                DropdownMenuItem(
+                    text = { Text("Remove Offline Copy", color = SeitharolRedHeart) },
+                    leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = SeitharolRedHeart) },
+                    onClick = { onDismiss(); dismissKeyboardIfOpen(); onRemoveDownloadClick() }
+                )
+            }
+        } else if (!track.isLocalOnlyTrack) {
+            DropdownMenuItem(
+                text = { Text("Download (Format & Quality)", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(Icons.Default.CloudDownload, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); onShowDownloadFormatSheet() }
+            )
+            if (isVideoCard) {
+                DropdownMenuItem(
+                    text = { Text("Quick Download Video (MP4)", color = MaterialTheme.colorScheme.onSurface) },
+                    leadingIcon = { Icon(Icons.Default.Videocam, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)) },
+                    onClick = { onDismiss(); dismissKeyboardIfOpen(); onSetHasRequestedDownload(true); onDownloadClick(DownloadTier.VIDEO_MP4) }
+                )
+            }
+        }
+        if (!track.isLocalOnlyTrack) {
+            DropdownMenuItem(
+                text = { Text("Share", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = {
+                    onDismiss(); dismissKeyboardIfOpen()
+                    if (onShareClick != null) {
+                        onShareClick()
+                    } else {
+                        runCatching {
+                            val shareMsg = SeitharolDeepLinkHelper.buildTrackShareMessage(track)
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareMsg)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Share Track"))
+                        }
+                    }
+                }
+            )
+        }
+        if (onRemoveFromPlaylistClick != null) {
+            DropdownMenuItem(
+                text = { Text("Remove from Playlist", color = SeitharolRedHeart) },
+                leadingIcon = { Icon(Icons.Default.RemoveCircleOutline, null, tint = SeitharolRedHeart) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); onRemoveFromPlaylistClick() }
+            )
+        }
+        if (onRemoveFromHistoryClick != null) {
+            DropdownMenuItem(
+                text = { Text("Remove from History", color = SeitharolRedHeart) },
+                leadingIcon = { Icon(Icons.Default.HistoryToggleOff, null, tint = SeitharolRedHeart) },
+                onClick = { onDismiss(); dismissKeyboardIfOpen(); onRemoveFromHistoryClick() }
+            )
+        }
     }
 }
 

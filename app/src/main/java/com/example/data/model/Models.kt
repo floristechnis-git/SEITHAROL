@@ -36,7 +36,9 @@ data class Track(
     val itag: Int = 251, // Default 251 = Opus 160kbps
     val codec: String = "Opus",
     val viewCount: Long = 0L,
-    val isOfficial: Boolean = true
+    val isOfficial: Boolean = true,
+    /** ISO 639 audio language requested for a movie/episode; blank uses the provider default. */
+    val preferredAudioLanguage: String = ""
 ) {
     val durationFormatted: String
         get() = formatDurationMs(durationMs)

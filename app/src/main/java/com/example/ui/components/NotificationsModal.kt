@@ -219,6 +219,8 @@ object ManipurCalendarNotificationEngine {
         }
 
         if (isUserBirthday) {
+            // ONLY deliver birthday greetings on the actual birthday itself (never as a past historical notice)
+            if (!isToday) return null
             val safeId = userName.lowercase().replace(" ", "_")
             return CalendarEventNotification(
                 id = "bday_${safeId}_$year",
@@ -234,6 +236,7 @@ object ManipurCalendarNotificationEngine {
 
         // Classic Special Celebration: November 27
         if (mmDd == "11-27") {
+            if (!isToday) return null
             return CalendarEventNotification(
                 id = "bday_johnson_$year",
                 title = "Happy Birthday, Johnson!",
@@ -427,6 +430,18 @@ object ManipurCalendarNotificationEngine {
             storedMap[todayEvent.id] = existing.copy(isToday = true, dateLabel = todayEvent.dateLabel)
         }
 
+        // Purge any stored past birthday notifications from previous dates
+        val removedPastBdays = storedMap.keys.filter { key ->
+            key.startsWith("bday_") && (todayEvent == null || key != todayEvent.id)
+        }
+        if (removedPastBdays.isNotEmpty()) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            removedPastBdays.forEach { id ->
+                storedMap.remove(id)
+                runCatching { nm?.cancel(id.hashCode()) }
+            }
+        }
+
         // 2. Always scan past 90 days (lightweight <0.5ms loop) to backfill any missed past events
         // and update any previously-stored event whose date has now passed so it NEVER stays "Today"!
         val pastCal = Calendar.getInstance().apply {
@@ -454,9 +469,8 @@ object ManipurCalendarNotificationEngine {
             if (pastEv != null) {
                 val existing = storedMap[pastEv.id]
                 if (existing == null) {
-                    // If app was already initialized previously and a festival happened yesterday/recently while app was closed,
-                    // add it with its accurate past date label (never "Today").
-                    storedMap[pastEv.id] = pastEv.copy(isUnread = alreadyInitializedPast && daysAgo <= 2)
+                    // Past historical festivals are never marked unread so they don't badge the app
+                    storedMap[pastEv.id] = pastEv.copy(isUnread = false)
                 } else {
                     // Demote any previously stored "Today • ..." event to its accurate past/yesterday label!
                     storedMap[pastEv.id] = existing.copy(
@@ -549,10 +563,8 @@ object ManipurCalendarNotificationEngine {
         _unreadCount.value = unreadItems.size
         _hasUnreadAlerts.value = unreadItems.isNotEmpty()
 
-        // 5. Fire device notification bar alert for newly pulled notification (or first unread notice not yet posted)
-        val eventToNotify = newlyTriggeredEvent ?: unreadItems.firstOrNull {
-            !prefs.getBoolean("device_bar_posted_${it.id}", false)
-        }
+        // 5. Fire device notification bar alert ONLY for events occurring TODAY! Never for past events.
+        val eventToNotify = newlyTriggeredEvent?.takeIf { it.isToday }
         if (eventToNotify != null) {
             val alreadyPosted = prefs.getBoolean("device_bar_posted_${eventToNotify.id}", false)
             if (!alreadyPosted) {

@@ -22,6 +22,7 @@ data class TrackEntity(
     val audioUrl: String = "",
     val itag: Int = 251,
     val codec: String = "Opus",
+    val preferredAudioLanguage: String = "",
     val addedAt: Long = System.currentTimeMillis()
 )
 

@@ -24,17 +24,31 @@ class BirthdayNotificationReceiver : BroadcastReceiver() {
         val birthdate = intent.getStringExtra(BirthdayNotificationScheduler.EXTRA_BIRTHDATE)
             ?: AppPreferences.getInstance(context).settings.value.userBirthdate
 
-        Log.d("BirthdayReceiver", "Happy Birthday alarm triggered for $userName at 5:30 AM!")
+        // Guard: only fire the visible birthday notification if today is actually the birthday.
+        // This prevents stale alarms (e.g., set before reinstall) from firing on the wrong day.
+        val birthdayToday = runCatching {
+            val parts = birthdate?.split("-") ?: emptyList()
+            val (month, day) = when (parts.size) {
+                3 -> (parts[1].toIntOrNull() ?: 0) to (parts[2].toIntOrNull() ?: 0)
+                2 -> (parts[0].toIntOrNull() ?: 0) to (parts[1].toIntOrNull() ?: 0)
+                else -> 0 to 0
+            }
+            month > 0 && day > 0 && BirthdayNotificationScheduler.isTodayBirthday(month, day)
+        }.getOrDefault(false)
 
-        // 1. Deliver System Status Bar Notification
-        fireBirthdayNotification(context, userName)
+        Log.d("BirthdayReceiver", "Happy Birthday alarm triggered for $userName — isTodayBirthday=$birthdayToday")
 
-        // 2. Dispatch/refresh in-app Notifications center
+        if (birthdayToday) {
+            // 1. Deliver System Status Bar Notification only on the actual birthday
+            fireBirthdayNotification(context, userName)
+        }
+
+        // 2. Always dispatch daily Manipur calendar notification (independent of birthday check)
         runCatching {
             ManipurCalendarNotificationEngine.checkAndDispatchDailyNotification(context)
         }
 
-        // 3. Automatically arm alarm for next year's birthday at 5:30 AM
+        // 3. Always re-arm the alarm for next year's birthday at 5:30 AM
         if (!birthdate.isNullOrBlank()) {
             BirthdayNotificationScheduler.scheduleBirthdayAlarm(context, userName, birthdate)
         }

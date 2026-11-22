@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
@@ -56,6 +57,12 @@ fun MovieDetailScreen(
     var isLoading by remember(seedTrack.id) { mutableStateOf(true) }
     var selectedSeasonNumber by remember(seedTrack.id) { mutableIntStateOf(1) }
     var isSynopsisExpanded by remember(seedTrack.id) { mutableStateOf(false) }
+    var availableLanguages by remember(seedTrack.id) {
+        mutableStateOf<List<VidLinkRawMovieStreamer.MovieAudioLanguage>>(emptyList())
+    }
+    var selectedAudioLanguage by remember(seedTrack.id) { mutableStateOf("") }
+    var isLanguagesLoading by remember(seedTrack.id) { mutableStateOf(false) }
+    var isLanguageMenuExpanded by remember(seedTrack.id) { mutableStateOf(false) }
 
     LaunchedEffect(seedTrack.id) {
         isLoading = true
@@ -70,6 +77,29 @@ fun MovieDetailScreen(
     val activeSeason = remember(preview, selectedSeasonNumber) {
         preview?.seasons?.firstOrNull { it.number == selectedSeasonNumber }
             ?: preview?.seasons?.firstOrNull()
+    }
+
+    LaunchedEffect(isLoading, preview, selectedSeasonNumber) {
+        if (isLoading) return@LaunchedEffect
+        isLanguagesLoading = true
+        val loaded = preview
+        val languageTrack = when {
+            loaded == null -> seedTrack
+            loaded.isSeries -> {
+                val episode = activeSeason?.episodes?.firstOrNull()
+                    ?: VidLinkRawMovieStreamer.EpisodeItem(1, 1, "Episode 1", "", loaded.backdrop, loaded.runtime, "")
+                VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, episode)
+            }
+            else -> VidLinkRawMovieStreamer.buildMoviePlayableTrack(loaded)
+        }
+        val languages = runCatching {
+            VidLinkRawMovieStreamer.fetchAvailableAudioLanguages(languageTrack)
+        }.getOrDefault(emptyList())
+        availableLanguages = languages
+        if (selectedAudioLanguage.isNotBlank() && languages.none { it.code == selectedAudioLanguage }) {
+            selectedAudioLanguage = ""
+        }
+        isLanguagesLoading = false
     }
 
     Box(
@@ -284,17 +314,17 @@ fun MovieDetailScreen(
                                 if (loaded.isSeries) {
                                     val seasonEps = activeSeason?.episodes.orEmpty()
                                     if (seasonEps.isNotEmpty()) {
-                                        val queue = seasonEps.map { VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, it) }
+                                        val queue = seasonEps.map { VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, it, selectedAudioLanguage) }
                                         onPlayEpisodeQueue(queue, 0)
                                     } else {
                                         val ep1 = VidLinkRawMovieStreamer.EpisodeItem(1, 1, "Episode 1", "", loaded.backdrop, loaded.runtime, "")
-                                        onPlayMovie(VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, ep1))
+                                        onPlayMovie(VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, ep1, selectedAudioLanguage))
                                     }
                                 } else {
-                                    onPlayMovie(VidLinkRawMovieStreamer.buildMoviePlayableTrack(loaded))
+                                    onPlayMovie(VidLinkRawMovieStreamer.buildMoviePlayableTrack(loaded, selectedAudioLanguage))
                                 }
                             } else {
-                                onPlayMovie(seedTrack)
+                                onPlayMovie(seedTrack.copy(preferredAudioLanguage = selectedAudioLanguage))
                             }
                         },
                         enabled = !isLoading,
@@ -327,6 +357,79 @@ fun MovieDetailScreen(
                             fontFamily = SyneFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Audio language",
+                        color = secondaryText,
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { isLanguageMenuExpanded = true },
+                            enabled = !isLanguagesLoading,
+                            shape = RoundedCornerShape(13.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isLanguagesLoading) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = when {
+                                    isLanguagesLoading -> "Finding available languages..."
+                                    selectedAudioLanguage.isBlank() -> "Auto (provider default)"
+                                    else -> availableLanguages.firstOrNull { it.code == selectedAudioLanguage }?.label
+                                        ?: VidLinkRawMovieStreamer.audioLanguageLabel(selectedAudioLanguage)
+                                },
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Select audio language"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = isLanguageMenuExpanded,
+                            onDismissRequest = { isLanguageMenuExpanded = false },
+                            modifier = Modifier.fillMaxWidth(0.9f)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Auto (provider default)", fontFamily = OutfitFontFamily) },
+                                onClick = {
+                                    selectedAudioLanguage = ""
+                                    isLanguageMenuExpanded = false
+                                }
+                            )
+                            availableLanguages.forEach { language ->
+                                DropdownMenuItem(
+                                    text = { Text(language.label, fontFamily = OutfitFontFamily) },
+                                    onClick = {
+                                        selectedAudioLanguage = language.code
+                                        isLanguageMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    if (!isLanguagesLoading && availableLanguages.isEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "No alternate audio languages were reported by the available providers.",
+                            color = secondaryText,
+                            fontFamily = OutfitFontFamily,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
                         )
                     }
 
@@ -493,7 +596,7 @@ fun MovieDetailScreen(
                     Surface(
                         onClick = {
                             val loaded = preview ?: return@Surface
-                            val queue = epList.map { VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, it) }
+                            val queue = epList.map { VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, it, selectedAudioLanguage) }
                             onPlayEpisodeQueue(queue, idx)
                         },
                         shape = RoundedCornerShape(16.dp),

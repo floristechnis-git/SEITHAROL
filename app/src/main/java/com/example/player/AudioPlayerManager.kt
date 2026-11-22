@@ -108,6 +108,8 @@ class AudioPlayerManager(
     private var isAppInForeground: Boolean = true
     @Volatile
     private var activeMovieRawStream: com.seitharol.data.resolver.VidLinkRawMovieStreamer.RawMovieStream? = null
+    private var shortClipRecoveryTrackId: String? = null
+    private var shortClipRecoveryCount = 0
     private var lastLyricsFetchDurationSec: Long = 0L
 
     fun setAppInForeground(inForeground: Boolean) {
@@ -485,6 +487,7 @@ class AudioPlayerManager(
             put("lyrics", t.lyrics)
         }
         put("genre", t.genre)
+        put("preferredAudioLanguage", t.preferredAudioLanguage)
     }
 
     private fun jsonToTrack(o: JSONObject): Track = Track(
@@ -499,7 +502,8 @@ class AudioPlayerManager(
         isLiked = o.optBoolean("isLiked", false),
         lyrics = o.optString("lyrics"),
         genre = o.optString("genre", "Music"),
-        audioUrl = o.optString("audioUrl")
+        audioUrl = o.optString("audioUrl"),
+        preferredAudioLanguage = o.optString("preferredAudioLanguage")
     )
 
     private fun restorePersistedPlaybackStateSync() {
@@ -653,7 +657,9 @@ class AudioPlayerManager(
         forceRefresh: Boolean,
         preferNonYoutubeFallback: Boolean = false
     ): ResolvedStream {
-        if (!forceRefresh && !preferNonYoutubeFallback) {
+        if (!com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track) &&
+            !forceRefresh && !preferNonYoutubeFallback
+        ) {
             val cachedDiskFile = com.seitharol.player.OuterTuneResolvingDataSource.getCompletedCacheFile(context, track.id, isVideo)
             if (cachedDiskFile != null && cachedDiskFile.exists() && cachedDiskFile.length() > 24_576L) {
                 return ResolvedStream(
@@ -675,7 +681,15 @@ class AudioPlayerManager(
                 track = track,
                 forceRefresh = forceRefresh,
                 maxHeight = movieQualityCap
-            ) ?: throw IllegalStateException("Unable to extract raw movie stream for '${track.title}'")
+            ) ?: throw IllegalStateException(
+                if (track.preferredAudioLanguage.isBlank()) {
+                    "Unable to extract raw movie stream for '${track.title}'"
+                } else {
+                    val language = com.seitharol.data.resolver.VidLinkRawMovieStreamer
+                        .audioLanguageLabel(track.preferredAudioLanguage)
+                    "No playable $language audio source was found for '${track.title}'"
+                }
+            )
             activeMovieRawStream = movieStream
             return ResolvedStream(
                 videoId = track.id,
@@ -757,6 +771,75 @@ class AudioPlayerManager(
             forceRefresh = forceRefresh,
             preferNonYoutubeFallback = preferNonYoutubeFallback
         )
+    }
+
+    private fun rejectShortMovieClip(track: Track, measuredDurationMs: Long) {
+        if (!userRequestedPlay) return
+        if (shortClipRecoveryTrackId != track.id) {
+            shortClipRecoveryTrackId = track.id
+            shortClipRecoveryCount = 0
+        }
+        if (shortClipRecoveryCount >= 6) {
+            userRequestedPlay = false
+            isRetryingOrLoading = false
+            runCatching { exoPlayer?.stop() }
+            _state.value = _state.value.copy(isPlaying = false, isBuffering = false)
+            coroutineScope.launch {
+                _skipEvent.emit("No verified full-length source is available for '${track.title}'.")
+            }
+            return
+        }
+        shortClipRecoveryCount++
+        Log.w(
+            TAG,
+            "Rejected short movie clip (${measuredDurationMs}ms, expected ${track.durationMs}ms) " +
+                "for '${track.title}' (${activeMovieRawStream?.qualityLabel.orEmpty()})"
+        )
+        com.seitharol.data.resolver.VidLinkRawMovieStreamer.markStreamFailed(
+            trackId = track.id,
+            failedUrl = activeMovieRawStream?.streamUrl ?: _state.value.activeStream?.streamUrl
+        )
+        isRetryingOrLoading = true
+        _state.value = _state.value.copy(isPlaying = false, isBuffering = true)
+        retryJob?.cancel()
+        retryJob = coroutineScope.launch {
+            runCatching {
+                exoPlayer?.playWhenReady = false
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+            }
+            _skipEvent.emit("Short clip rejected. Trying another full-length source...")
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    resolveStreamForTrack(
+                        track = track.copy(audioUrl = ""),
+                        isVideo = true,
+                        preferredQuality = com.seitharol.data.resolver.AudioQuality.LOW,
+                        forceRefresh = true
+                    )
+                }
+            }
+            if (!isActive || !userRequestedPlay || _state.value.currentTrack?.id != track.id) return@launch
+            val replacement = result.getOrNull()
+            if (replacement != null) {
+                _state.value = _state.value.copy(activeStream = replacement, isBuffering = true)
+                // A trailer/clips position is meaningless in the full-length replacement.
+                setupAndPlaySource(replacement.streamUrl, track, startPositionMs = 0L)
+            } else {
+                isRetryingOrLoading = false
+                userRequestedPlay = false
+                runCatching { exoPlayer?.stop() }
+                _state.value = _state.value.copy(isPlaying = false, isBuffering = false)
+                val language = track.preferredAudioLanguage.takeIf { it.isNotBlank() }?.let {
+                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.audioLanguageLabel(it) + " "
+                }.orEmpty()
+                _skipEvent.emit(
+                    result.exceptionOrNull()?.message
+                        ?: "No full-length ${language}source is available for '${track.title}'."
+                )
+                persistCurrentPlaybackState()
+            }
+        }
     }
 
     private fun startBufferingWatchdog(expectedTrackId: String) {
@@ -920,6 +1003,21 @@ class AudioPlayerManager(
                                 if (loadTrackJob?.isActive == true || (!expectedId.isNullOrBlank() && loadedId != expectedId)) {
                                     return
                                 }
+                                val readyTrack = _state.value.currentTrack
+                                val measuredDuration = duration
+                                if (readyTrack != null &&
+                                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(readyTrack) &&
+                                    measuredDuration > 0L && measuredDuration != C.TIME_UNSET &&
+                                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.isLikelyShortClip(
+                                        actualDurationMs = measuredDuration,
+                                        expectedDurationMs = readyTrack.durationMs
+                                    )
+                                ) {
+                                    rejectShortMovieClip(readyTrack, measuredDuration)
+                                    return
+                                }
+                                shortClipRecoveryTrackId = null
+                                shortClipRecoveryCount = 0
                                 bufferingStartedAtMs = 0L
                                 seekBufferingDebounceJob?.cancel()
                                 bufferingWatchdogJob?.cancel()
@@ -1513,9 +1611,13 @@ class AudioPlayerManager(
                         com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track) &&
                             it != Int.MAX_VALUE
                     }
+                val preferredAudioLanguage = track.preferredAudioLanguage.takeIf {
+                    it.isNotBlank() && com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)
+                }
                 val selectionBuilder = player.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisable)
+                    .setPreferredAudioLanguage(preferredAudioLanguage)
                 player.trackSelectionParameters = if (movieQualityCap != null) {
                     selectionBuilder.setMaxVideoSize(Int.MAX_VALUE, movieQualityCap).build()
                 } else {
@@ -1604,10 +1706,10 @@ class AudioPlayerManager(
                     movieMeta.origin?.let { headers["Origin"] = it }
                     val movieHttpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
                         .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36")
-                        // Zero disables Media3's socket deadlines for long-form movie/episode loads.
-                        // Provider failover is driven by actual playback errors, not a loading timer.
-                        .setConnectTimeoutMs(0)
-                        .setReadTimeoutMs(0)
+                        // Bound dead-provider stalls; these are per-connection/read deadlines,
+                        // not limits on the movie's total playback duration.
+                        .setConnectTimeoutMs(12_000)
+                        .setReadTimeoutMs(20_000)
                         .setAllowCrossProtocolRedirects(true)
                         .setDefaultRequestProperties(headers)
                     val movieSourceFactory = DefaultMediaSourceFactory(movieHttpFactory)
@@ -1804,6 +1906,8 @@ class AudioPlayerManager(
 
     private fun prefetchNextTrack() {
         if (resolverEngine.isOfflineMode.value || _state.value.repeatMode == RepeatMode.ONE) return
+        // Resolving another episode here would overwrite the active movie's stream metadata.
+        if (_state.value.queue.any { com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it) }) return
         val q = _state.value.queue
         val nextIndex = _state.value.currentIndex + 1
         if (nextIndex in q.indices) {
@@ -1900,7 +2004,10 @@ class AudioPlayerManager(
         val p = exoPlayer
         // If tapping the exact song that is already healthy and ready, resume instead of restarting from 0:00.
         // If it was stalled/buffering in background or had an error, force a fresh reload at the current position!
-        if (current != null && current.id == track.id && p != null && p.currentMediaItem?.mediaId == track.id) {
+        if (current != null && current.id == track.id &&
+            current.preferredAudioLanguage == track.preferredAudioLanguage &&
+            p != null && p.currentMediaItem?.mediaId == track.id
+        ) {
             if (p.playbackState == Player.STATE_READY && p.playerError == null && !_state.value.isBuffering && !isRetryingOrLoading) {
                 if (!_state.value.isPlaying || !p.isPlaying) {
                     togglePlayPause()
@@ -1962,7 +2069,10 @@ class AudioPlayerManager(
             val target = q[index]
             val p = exoPlayer
             // If tapping the currently active queue item, resume if ready, or force reload if stalled in background
-            if (index == _state.value.currentIndex && _state.value.currentTrack?.id == target.id && p != null && p.currentMediaItem?.mediaId == target.id) {
+            if (index == _state.value.currentIndex && _state.value.currentTrack?.id == target.id &&
+                _state.value.currentTrack?.preferredAudioLanguage == target.preferredAudioLanguage &&
+                p != null && p.currentMediaItem?.mediaId == target.id
+            ) {
                 if (p.playbackState == Player.STATE_READY && p.playerError == null && !_state.value.isBuffering && !isRetryingOrLoading) {
                     if (!_state.value.isPlaying || !p.isPlaying) {
                         togglePlayPause()
@@ -2495,6 +2605,13 @@ class AudioPlayerManager(
     }
 
     private suspend fun resolveLocalTrackIfAvailable(current: Track): Track {
+        // Download and disk-cache identities do not include a movie's audio rendition.
+        // An explicit language request must resolve its matching online source instead.
+        if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(current) &&
+            current.preferredAudioLanguage.isNotBlank() && current.localPath.isNullOrBlank()
+        ) {
+            return current
+        }
         val downloadDir = File(context.filesDir, "downloads")
         val safeId = current.id.replace(Regex("[^A-Za-z0-9_]"), "_")
         val cleanYtId = InnerTubeStreamExtractor.extractVideoId(current.id)

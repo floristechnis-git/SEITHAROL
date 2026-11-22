@@ -16,10 +16,10 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Single Trusted Raw Movie & TV Series Streamer (VidLink Direct Raw — Tier-R #1 in original.zip):
- * - Relies strictly on ONE trusted, high-speed raw provider: VidLink Direct Raw
- *   (`enc-dec.app/api/enc-vidlink` -> `vidlink.pro/api/b/{movie|tv}/{encId}`) for both 1080p/720p Progressive MP4
- *   and Adaptive Master HLS playback + direct MP4 downloads.
+ * Raw Movie & TV Series Streamer:
+ * - Resolves VidLink, Videasy, VidZee, and VidSrc Addon in parallel, with Progressive MP4 and
+ *   Adaptive HLS support. Candidates are cached so playback errors can fail over to another provider.
+ * - Defaults to 240p and honours the user's maximum-quality setting for both direct streams and HLS.
  * - Fixes the 4 root causes that previously broke movie playback:
  *   1. Reliable IMDb -> TMDB ID resolution (`FlixDB` + `Cinemeta` + `Wikidata` with compliant User-Agent) so IMDb search results always resolve their TMDB ID.
  *   2. Automatic `Referer`/`Origin` stripping for `NO_REFERER_HOSTS` (`hakunaymatata.com`, `aoneroom.com`, `inmoviebox.com`, `moviebox.ph`, `moviebox.ac`) + automatic no-Referer retry on HTTP 403/429 (from `original.zip/app/api/proxy/route.ts`).
@@ -157,7 +157,9 @@ object VidLinkRawMovieStreamer {
     }
 
     fun markStreamFailed(trackId: String, failedUrl: String?) {
-        streamCache.remove(trackId)
+        streamCache.keys.forEach { key ->
+            if (key == trackId || key.startsWith("$trackId#")) streamCache.remove(key)
+        }
         if (!failedUrl.isNullOrBlank()) {
             val set = failedUrlsByTrackId.getOrPut(trackId) {
                 Collections.synchronizedSet(HashSet())
@@ -597,32 +599,41 @@ object VidLinkRawMovieStreamer {
     }
 
     /**
-     * Resolves a direct raw playable video stream (Progressive MP4 or Master HLS) for a Movie or TV Episode
-     * using ONLY VidLink Direct Raw (`enc-dec.app/api/enc-vidlink` -> `vidlink.pro/api/b/{movie|tv}/{encId}`).
+     * Resolves a direct raw playable video stream (Progressive MP4 or Master HLS) for a Movie or TV Episode.
+     * Runs VidLink, Videasy, VidZee, and VidSrc Addon in PARALLEL. Defaults to lowest-quality-first
+     * (unless [maxHeight] is set to a higher cap) to minimise buffering stalls.
+     *
+     * @param maxHeight Maximum video height in pixels (e.g. 240, 360, 480, 720, 1080, Int.MAX_VALUE).
+     *                  Matches the [MovieStreamQuality.maxHeight] setting.
      */
-    suspend fun resolveRawMovieStream(track: Track, forceRefresh: Boolean = false): RawMovieStream? =
+    suspend fun resolveRawMovieStream(
+        track: Track,
+        forceRefresh: Boolean = false,
+        maxHeight: Int = 240
+    ): RawMovieStream? =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val failedSet = failedUrlsByTrackId[track.id].orEmpty()
+            val streamCacheKey = "${track.id}#$maxHeight"
 
             if (!forceRefresh) {
-                streamCache[track.id]?.let { (ts, cached) ->
+                streamCache[streamCacheKey]?.let { (ts, cached) ->
                     if (now - ts < STREAM_CACHE_TTL_MS && cached.streamUrl !in failedSet) {
                         return@withContext cached
                     }
                 }
             }
 
-            // If we already have VidLink's quality/HLS candidates cached for this track, advance to the next non-failed quality stream
+            // If we already have candidates cached, pick next non-failed one
             candidateListCache[track.id]?.let { (ts, list) ->
                 if (now - ts < STREAM_CACHE_TTL_MS) {
                     val remaining = list.filter { it.streamUrl !in failedSet }
-                    for (cand in remaining) {
-                        val probed = probeAndNormalizeCandidate(cand) ?: cand
-                        val nextFallback = remaining.firstOrNull { it.streamUrl != probed.streamUrl }?.streamUrl
-                        val finalStream = probed.copy(fallbackUrl = nextFallback)
+                    val chosen = pickByHeight(remaining, maxHeight)
+                    if (chosen != null) {
+                        val fallback = remaining.firstOrNull { it.streamUrl != chosen.streamUrl }?.streamUrl
+                        val finalStream = chosen.copy(fallbackUrl = fallback)
                         recordStreamHeaders(finalStream)
-                        streamCache[track.id] = now to finalStream
+                        streamCache[streamCacheKey] = now to finalStream
                         return@withContext finalStream
                     }
                 }
@@ -631,33 +642,83 @@ object VidLinkRawMovieStreamer {
             val parsed = parseTrackId(track.id)
             val tmdbId = parsed.tmdbId?.takeIf { it.isNotBlank() }
                 ?: resolveTmdbIdFromImdb(parsed.imdbId, parsed.isSeries)
-                ?: return@withContext null
 
             val hlsAllowed = InnerTubeStreamExtractor.isHlsSupported
-            val vidlinkCandidates = extractVidlinkCandidates(tmdbId, parsed)
-                .filter { it.streamUrl.startsWith("http") && (!it.isHls || hlsAllowed) && it.streamUrl !in failedSet }
-                .sortedByDescending { it.qualityScore }
 
-            if (vidlinkCandidates.isEmpty()) return@withContext null
-
-            candidateListCache[track.id] = now to vidlinkCandidates
-
-            var verifiedPrimary: RawMovieStream? = null
-            for (cand in vidlinkCandidates) {
-                val probed = probeAndNormalizeCandidate(cand)
-                if (probed != null) {
-                    verifiedPrimary = probed
-                    break
+            // Run all providers in parallel
+            val allCandidates: List<RawMovieStream> = coroutineScope {
+                val vidlinkJob = async(Dispatchers.IO) {
+                    if (tmdbId != null) {
+                        runCatching { extractVidlinkCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    } else emptyList()
                 }
+                val videasyJob = async(Dispatchers.IO) {
+                    if (tmdbId != null) {
+                        runCatching { extractVideasyCandidates(tmdbId, parsed.imdbId, parsed) }.getOrDefault(emptyList())
+                    } else emptyList()
+                }
+                val vidzeeJob = async(Dispatchers.IO) {
+                    if (tmdbId != null) {
+                        runCatching { extractVidzeeCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    } else emptyList()
+                }
+                val vidsrcJob = async(Dispatchers.IO) {
+                    if (parsed.imdbId.startsWith("tt")) {
+                        runCatching { extractVidSrcAddonCandidates(parsed.imdbId, parsed) }.getOrDefault(emptyList())
+                    } else emptyList()
+                }
+                (vidlinkJob.await() + videasyJob.await() + vidzeeJob.await() + vidsrcJob.await())
             }
 
-            val chosen = verifiedPrimary ?: vidlinkCandidates.first()
-            val fallback = vidlinkCandidates.firstOrNull { it.streamUrl != chosen.streamUrl }?.streamUrl
+            if (allCandidates.isEmpty()) return@withContext null
+
+            val filtered = allCandidates
+                .filter { it.streamUrl.startsWith("http") && (!it.isHls || hlsAllowed) && it.streamUrl !in failedSet }
+
+            if (filtered.isEmpty()) return@withContext null
+
+            // Cache full list sorted ascending (lowest first) for retry cycling
+            val sortedAsc = filtered.sortedBy { it.qualityScore }
+            candidateListCache[track.id] = now to sortedAsc
+
+            val chosen = pickByHeight(sortedAsc, maxHeight) ?: sortedAsc.first()
+            Log.i(
+                TAG,
+                "Resolved ${sortedAsc.size} candidates for '${track.title}'; cap=${maxHeight}p, selected=${chosen.qualityLabel}"
+            )
+
+            // Skip expensive probing for first attempt — let ExoPlayer handle errors; probe only if needed
+            val fallback = sortedAsc.firstOrNull { it.streamUrl != chosen.streamUrl }?.streamUrl
             val finalStream = chosen.copy(fallbackUrl = fallback)
             recordStreamHeaders(finalStream)
-            streamCache[track.id] = now to finalStream
+            streamCache[streamCacheKey] = now to finalStream
             finalStream
         }
+
+    /**
+     * Selects the best stream whose label-parsed pixel height is ≤ [maxHeight].
+     * Falls back to the lowest available if nothing fits under the cap.
+     */
+    private fun pickByHeight(candidates: List<RawMovieStream>, maxHeight: Int): RawMovieStream? {
+        if (candidates.isEmpty()) return null
+        val sorted = candidates.sortedWith(compareBy<RawMovieStream> { it.qualityScore }.thenBy { it.qualityLabel })
+        return if (maxHeight == Int.MAX_VALUE) {
+            sorted.last() // Best available
+        } else {
+            // Pick the highest quality that is still ≤ maxHeight; fall back to lowest if none match
+            sorted.filter { (qualityHeight(it.qualityLabel) ?: it.qualityScore) <= maxHeight }.lastOrNull()
+                ?: sorted.first()
+        }
+    }
+
+    internal fun qualityHeight(label: String): Int? {
+        if (label.contains("4k", ignoreCase = true)) return 2160
+        return Regex("(?i)(?<![\\d.])(240|360|480|720|1080|1440|2160)\\s*p?")
+            .find(label)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+    }
 
     /**
      * Resolves direct downloadable progressive MP4 URLs (non-HLS) from VidLink Direct Raw.
@@ -682,6 +743,180 @@ object VidLinkRawMovieStreamer {
             }
             if (verifiedUrls.isNotEmpty()) verifiedUrls else mp4Streams.map { it.streamUrl }.distinct()
         }
+
+    /**
+     * Extracts streams from Videasy provider across 8 geo-distributed servers in parallel.
+     * API: api.wecollege.net/{server}/sources → decode via enc-dec.app/api/dec-videasy
+     */
+    private suspend fun extractVideasyCandidates(
+        tmdbId: String,
+        imdbId: String,
+        parsed: ParsedTrackMeta
+    ): List<RawMovieStream> = coroutineScope {
+        val servers = listOf("miami", "boise", "vegas", "austin", "delhi", "mumbai", "tokyo", "seoul")
+        val mediaType = if (parsed.isSeries) "tv" else "movie"
+        val encTitle = URLEncoder.encode("", "UTF-8")
+        val jobs = servers.map { server ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    val url = buildString {
+                        append("https://api.wecollege.net/$server/sources?")
+                        append("title=$encTitle&mediaType=$mediaType")
+                        if (parsed.isSeries) {
+                            append("&episodeId=${parsed.episode}&seasonId=${parsed.season}")
+                        }
+                        append("&tmdbId=${URLEncoder.encode(tmdbId, "UTF-8")}")
+                        append("&imdbId=${URLEncoder.encode(imdbId, "UTF-8")}")
+                    }
+                    val body = httpGet(url, timeoutMs = 7000) ?: return@runCatching emptyList<RawMovieStream>()
+                    // Decode response via enc-dec.app
+                    val decoded = httpPost(
+                        url = "https://enc-dec.app/api/dec-videasy",
+                        jsonBody = """{"text":${JSONObject.quote(body)},"id":${JSONObject.quote(tmdbId)}}""",
+                        timeoutMs = 5000
+                    ) ?: body
+                    val root = runCatching { JSONObject(decoded) }.getOrNull()
+                        ?: runCatching { JSONObject(body) }.getOrNull()
+                        ?: return@runCatching emptyList<RawMovieStream>()
+                    val result = root.optJSONObject("result") ?: root
+                    val sources = result.optJSONArray("sources") ?: return@runCatching emptyList<RawMovieStream>()
+                    val captionVtt = run {
+                        val subs = result.optJSONArray("subtitles")
+                        var en: String? = null
+                        var any: String? = null
+                        if (subs != null) for (i in 0 until subs.length()) {
+                            val s = subs.optJSONObject(i) ?: continue
+                            val u = s.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+                            val lang = s.optString("lang").ifBlank { s.optString("language") }.lowercase()
+                            if (lang.contains("en")) { en = u; break }
+                            if (any == null) any = u
+                        }
+                        en ?: any
+                    }
+                    val out = mutableListOf<RawMovieStream>()
+                    for (i in 0 until sources.length()) {
+                        val src = sources.optJSONObject(i) ?: continue
+                        val srcUrl = src.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+                        val quality = src.optString("quality").ifBlank { src.optString("label").ifBlank { "unknown" } }
+                        val isHls = srcUrl.contains(".m3u8", ignoreCase = true)
+                        val score = qualityHeight(quality) ?: Int.MAX_VALUE
+                        out.add(RawMovieStream(
+                            streamUrl = srcUrl,
+                            referer = "https://videasy.net/",
+                            origin = "https://videasy.net",
+                            isHls = isHls,
+                            qualityLabel = "${quality} Videasy[$server]",
+                            captionVttUrl = captionVtt,
+                            qualityScore = score
+                        ))
+                    }
+                    out
+                }.getOrDefault(emptyList())
+            }
+        }
+        jobs.awaitAll().flatten()
+    }
+
+    /**
+     * Extracts streams from VidZee provider across multiple servers.
+     * API: core.vidzee.wtf/streams/{movie|tv}/{tmdbId}?s={server}&e=0
+     */
+    private suspend fun extractVidzeeCandidates(
+        tmdbId: String,
+        parsed: ParsedTrackMeta
+    ): List<RawMovieStream> = coroutineScope {
+        val type = if (parsed.isSeries) "tv" else "movie"
+        val servers = listOf("dcloud", "tik", "ipcloud", "v6")
+        servers.map { server ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    val out = mutableListOf<RawMovieStream>()
+                    val url = buildString {
+                        append("https://core.vidzee.wtf/streams/$type/$tmdbId?s=$server&e=0")
+                        if (parsed.isSeries) append("&season=${parsed.season}&episode=${parsed.episode}")
+                    }
+                    val body = httpGet(
+                        url = url,
+                        timeoutMs = 7000,
+                        extraHeaders = mapOf(
+                            "Referer" to "https://player.vidzee.wtf/",
+                            "Origin" to "https://player.vidzee.wtf"
+                        )
+                    ) ?: return@runCatching emptyList<RawMovieStream>()
+                    val root = runCatching { JSONObject(body) }.getOrNull()
+                        ?: return@runCatching emptyList<RawMovieStream>()
+                    val d = root.optJSONObject("d") ?: root
+                    val directUrl = d.optString("url").trim().takeIf { it.startsWith("http") }
+                    if (directUrl != null) {
+                        val isHls = directUrl.contains(".m3u8", ignoreCase = true)
+                        out.add(RawMovieStream(
+                            streamUrl = directUrl,
+                            referer = "https://player.vidzee.wtf/",
+                            origin = "https://player.vidzee.wtf",
+                            isHls = isHls,
+                            qualityLabel = "Auto VidZee[$server]",
+                            qualityScore = Int.MAX_VALUE
+                        ))
+                    }
+                    val sources = d.optJSONArray("sources") ?: root.optJSONArray("sources")
+                    if (sources != null) {
+                        for (i in 0 until sources.length()) {
+                            val s = sources.optJSONObject(i) ?: continue
+                            val srcUrl = s.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+                            val isHls = srcUrl.contains(".m3u8", ignoreCase = true)
+                            val quality = s.optString("quality").ifBlank { s.optString("label").ifBlank { "" } }
+                            out.add(RawMovieStream(
+                                streamUrl = srcUrl,
+                                referer = "https://player.vidzee.wtf/",
+                                origin = "https://player.vidzee.wtf",
+                                isHls = isHls,
+                                qualityLabel = "${quality.ifBlank { "Auto" }} VidZee[$server]",
+                                qualityScore = qualityHeight(quality) ?: Int.MAX_VALUE
+                            ))
+                        }
+                    }
+                    out
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll().flatten()
+    }
+
+    /**
+     * Extracts streams from VidSrc Addon (Stremio-compatible addon format).
+     * GET https://vidsrc-addon.vercel.app/stream/{movie|series}/{id}.json
+     */
+    private fun extractVidSrcAddonCandidates(
+        imdbId: String,
+        parsed: ParsedTrackMeta
+    ): List<RawMovieStream> {
+        val type = if (parsed.isSeries) "series" else "movie"
+        val id = if (parsed.isSeries) "$imdbId:${parsed.season}:${parsed.episode}" else imdbId
+        val encId = URLEncoder.encode(id, "UTF-8")
+        val body = httpGet(
+            url = "https://vidsrc-addon.vercel.app/stream/$type/$encId.json",
+            timeoutMs = 8000,
+            extraHeaders = mapOf("Accept" to "application/json")
+        ) ?: return emptyList()
+        val streams = runCatching { JSONObject(body).optJSONArray("streams") }.getOrNull()
+            ?: return emptyList()
+        val out = mutableListOf<RawMovieStream>()
+        for (i in 0 until streams.length()) {
+            val s = streams.optJSONObject(i) ?: continue
+            val url = s.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+            val name = s.optString("name").ifBlank { s.optString("title").ifBlank { "VidSrc" } }
+            val isHls = url.contains(".m3u8", ignoreCase = true)
+            val score = qualityHeight(name) ?: Int.MAX_VALUE
+            out.add(RawMovieStream(
+                streamUrl = url,
+                referer = null,
+                origin = null,
+                isHls = isHls,
+                qualityLabel = "$name VidSrcAddon",
+                qualityScore = score
+            ))
+        }
+        return out
+    }
 
     /**
      * Extracts VidLink Direct Raw streams (1080p / 720p / 480p / 360p MP4 + Master HLS) via enc-dec.app -> vidlink.pro.
@@ -746,17 +981,8 @@ object VidLinkRawMovieStreamer {
                 }.trim()
                 if (!rawUrl.startsWith("http")) continue
                 if (rawUrl.contains("b164fbfb4347792950bdfbfb563d39d9") || rawUrl.contains("/notice.mp4")) continue
-                val isHevc = rawUrl.contains("/h265/", ignoreCase = true) ||
-                    rawUrl.contains("hevc", ignoreCase = true) ||
-                    rawUrl.contains("x265", ignoreCase = true)
                 val isM3u8 = rawUrl.contains(".m3u8", ignoreCase = true)
-                val baseScore = when {
-                    qKey.contains("1080") -> 1180
-                    qKey.contains("720") -> 1120
-                    qKey.contains("2160") || qKey.contains("4k", ignoreCase = true) -> 1060
-                    qKey.contains("480") -> 860
-                    else -> 800
-                } - (if (isHevc) 450 else 0) - (if (isM3u8) 80 else 0)
+                val baseScore = qualityHeight(qKey) ?: Int.MAX_VALUE
                 val noRef = shouldStripReferer(rawUrl)
                 val label = if (qKey.contains("p", ignoreCase = true)) "$qKey Raw" else "${qKey}p Raw"
                 out.add(
@@ -785,9 +1011,9 @@ object VidLinkRawMovieStreamer {
                     referer = if (noRef) null else "https://vidlink.pro/",
                     origin = if (noRef) null else "https://vidlink.pro",
                     isHls = isHls,
-                    qualityLabel = "1080p Master HLS",
+                    qualityLabel = "Auto Master HLS",
                     captionVttUrl = captionVtt,
-                    qualityScore = 1140
+                    qualityScore = Int.MAX_VALUE
                 )
             )
         }
@@ -1012,6 +1238,32 @@ object VidLinkRawMovieStreamer {
             conn.inputStream.bufferedReader().use { it.readText() }
         } catch (t: Throwable) {
             Log.w(TAG, "httpGet failed for $url: ${t.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun httpPost(url: String, jsonBody: String, timeoutMs: Int = 5000): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+                doOutput = true
+                setFixedLengthStreamingMode(jsonBody.toByteArray(Charsets.UTF_8).size)
+                setRequestProperty("User-Agent", BROWSER_UA)
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(jsonBody) }
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } catch (t: Throwable) {
+            Log.w(TAG, "httpPost failed for $url: ${t.message}")
             null
         } finally {
             conn?.disconnect()

@@ -670,9 +670,11 @@ class AudioPlayerManager(
             }
         }
         if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track) && !track.isDownloaded && track.localPath.isNullOrBlank()) {
+            val movieQualityCap = AppSettingsManager.getInstance(context).state.value.movieStreamQuality.maxHeight
             val movieStream = com.seitharol.data.resolver.VidLinkRawMovieStreamer.resolveRawMovieStream(
                 track = track,
-                forceRefresh = forceRefresh
+                forceRefresh = forceRefresh,
+                maxHeight = movieQualityCap
             ) ?: throw IllegalStateException("Unable to extract raw movie stream for '${track.title}'")
             activeMovieRawStream = movieStream
             return ResolvedStream(
@@ -759,6 +761,9 @@ class AudioPlayerManager(
 
     private fun startBufferingWatchdog(expectedTrackId: String) {
         bufferingWatchdogJob?.cancel()
+        // Movie/episode provider discovery and large video buffers have no app-level loading deadline.
+        // Actual HTTP failures still use the provider failover path in onPlayerError().
+        if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(_state.value.currentTrack)) return
         val player = exoPlayer
         if (player != null && player.isPlaying) {
             return
@@ -1171,7 +1176,9 @@ class AudioPlayerManager(
                                 return@launch
                             }
 
-                            if (trackRetryCount >= 3) {
+                            val isRawMovie = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(current)
+                            val maxRetryAttempts = if (isRawMovie) 6 else 3
+                            if (trackRetryCount >= maxRetryAttempts) {
                                 bufferingWatchdogJob?.cancel()
                                 isRetryingOrLoading = false
                                 Log.w(TAG, "Retry attempts exhausted for '$title'.")
@@ -1196,7 +1203,7 @@ class AudioPlayerManager(
 
                             val isVideo = current.isVideoTrack || _state.value.isVideoMode
                             InnerTubeStreamExtractor.invalidateVideoStreamCache(current.id)
-                            if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(current)) {
+                            if (isRawMovie) {
                                 com.seitharol.data.resolver.VidLinkRawMovieStreamer.markStreamFailed(
                                     trackId = current.id,
                                     failedUrl = activeMovieRawStream?.streamUrl ?: _state.value.activeStream?.streamUrl
@@ -1207,32 +1214,52 @@ class AudioPlayerManager(
                             if (!isActive || !userRequestedPlay || _state.value.currentTrack?.id != current.id) return@launch
                             try {
                                 val useNonYtFallback = trackRetryCount >= 2 && !isVideo
-                                val freshStream = withTimeoutOrNull(10_000L) {
+                                val freshStream = if (isRawMovie) {
                                     resolveStreamForTrack(
                                         track = current.copy(audioUrl = ""),
                                         isVideo = isVideo,
                                         preferredQuality = getPreferredAudioQuality(),
                                         forceRefresh = true,
-                                        preferNonYoutubeFallback = useNonYtFallback
+                                        preferNonYoutubeFallback = false
                                     )
-                                } ?: throw IllegalStateException("Stream resolution timed out")
+                                } else {
+                                    withTimeoutOrNull(10_000L) {
+                                        resolveStreamForTrack(
+                                            track = current.copy(audioUrl = ""),
+                                            isVideo = isVideo,
+                                            preferredQuality = getPreferredAudioQuality(),
+                                            forceRefresh = true,
+                                            preferNonYoutubeFallback = useNonYtFallback
+                                        )
+                                    } ?: throw IllegalStateException("Stream resolution timed out")
+                                }
                                 if (!isActive || !userRequestedPlay || _state.value.currentTrack?.id != current.id) return@launch
                                 _state.value = _state.value.copy(activeStream = freshStream, isBuffering = true)
                                 setupAndPlaySource(freshStream.streamUrl, current, startPositionMs = resumePositionMs)
                             } catch (e: Exception) {
                                 if (!isActive || !userRequestedPlay || _state.value.currentTrack?.id != current.id) return@launch
                                 Log.e(TAG, "Retry attempt $trackRetryCount failed: ${e.message}", e)
-                                if (trackRetryCount <= 2) {
+                                if (trackRetryCount < maxRetryAttempts) {
                                     trackRetryCount++
                                     val secondStream = runCatching {
-                                        withTimeoutOrNull(12_000L) {
+                                        if (isRawMovie) {
                                             resolveStreamForTrack(
                                                 track = current.copy(audioUrl = ""),
                                                 isVideo = isVideo,
                                                 preferredQuality = com.seitharol.data.resolver.AudioQuality.LOW,
                                                 forceRefresh = true,
-                                                preferNonYoutubeFallback = !isVideo
+                                                preferNonYoutubeFallback = false
                                             )
+                                        } else {
+                                            withTimeoutOrNull(12_000L) {
+                                                resolveStreamForTrack(
+                                                    track = current.copy(audioUrl = ""),
+                                                    isVideo = isVideo,
+                                                    preferredQuality = com.seitharol.data.resolver.AudioQuality.LOW,
+                                                    forceRefresh = true,
+                                                    preferNonYoutubeFallback = !isVideo
+                                                )
+                                            }
                                         }
                                     }.getOrNull()
                                     if (secondStream != null && isActive && userRequestedPlay && _state.value.currentTrack?.id == current.id) {
@@ -1475,16 +1502,24 @@ class AudioPlayerManager(
                 }
             }
 
-            // Enable video track draining for both video mode AND muxed itag=18 audio streams
+            // Enable video track draining for both video mode AND muxed itag=18 audio streams.
+            // The same height cap is applied to adaptive HLS so a 240p default cannot silently
+            // ramp up to 1080p after playback starts.
             runCatching {
-                val isCurrentlyDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
                 val shouldDisable = !isVideo && !isMuxedMp4Audio
-                if (isCurrentlyDisabled != shouldDisable) {
-                    player.trackSelectionParameters = player.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisable)
-                        .clearVideoSizeConstraints()
-                        .build()
+                val movieQualityCap = AppSettingsManager.getInstance(context)
+                    .state.value.movieStreamQuality.maxHeight
+                    .takeIf {
+                        com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track) &&
+                            it != Int.MAX_VALUE
+                    }
+                val selectionBuilder = player.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisable)
+                player.trackSelectionParameters = if (movieQualityCap != null) {
+                    selectionBuilder.setMaxVideoSize(Int.MAX_VALUE, movieQualityCap).build()
+                } else {
+                    selectionBuilder.clearVideoSizeConstraints().build()
                 }
             }
 
@@ -1569,8 +1604,10 @@ class AudioPlayerManager(
                     movieMeta.origin?.let { headers["Origin"] = it }
                     val movieHttpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
                         .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36")
-                        .setConnectTimeoutMs(12_000)
-                        .setReadTimeoutMs(15_000)
+                        // Zero disables Media3's socket deadlines for long-form movie/episode loads.
+                        // Provider failover is driven by actual playback errors, not a loading timer.
+                        .setConnectTimeoutMs(0)
+                        .setReadTimeoutMs(0)
                         .setAllowCrossProtocolRedirects(true)
                         .setDefaultRequestProperties(headers)
                     val movieSourceFactory = DefaultMediaSourceFactory(movieHttpFactory)
@@ -2353,9 +2390,9 @@ class AudioPlayerManager(
                         }
                     }
 
-                    val resolveTimeoutMs = if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(resolvedLocalTrack)) 18_000L else 8_000L
+                    val isRawMovie = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(resolvedLocalTrack)
                     val firstTry = runCatching {
-                        withTimeoutOrNull(resolveTimeoutMs) {
+                        if (isRawMovie) {
                             resolveStreamForTrack(
                                 track = resolvedLocalTrack,
                                 isVideo = isVideoTrack,
@@ -2363,26 +2400,45 @@ class AudioPlayerManager(
                                 forceRefresh = forceRefresh,
                                 preferNonYoutubeFallback = preferNonYoutubeFallback
                             )
+                        } else {
+                            withTimeoutOrNull(8_000L) {
+                                resolveStreamForTrack(
+                                    track = resolvedLocalTrack,
+                                    isVideo = isVideoTrack,
+                                    preferredQuality = preferredQuality,
+                                    forceRefresh = forceRefresh,
+                                    preferNonYoutubeFallback = preferNonYoutubeFallback
+                                )
+                            }
                         }
                     }.getOrNull()
 
                     val resolvedStream = firstTry ?: run {
-                        // Fast failover with rotated InnerTube client first
-                        withTimeoutOrNull(10_000L) {
-                            if (!isVideoTrack) {
-                                resolverEngine.resolveTrack(
-                                    track = resolvedLocalTrack.copy(audioUrl = ""),
-                                    preferredQuality = preferredQuality,
-                                    forceRefresh = true,
-                                    preferNonYoutubeFallback = false
-                                )
-                            } else {
-                                resolveStreamForTrack(
-                                    track = resolvedLocalTrack,
-                                    isVideo = true,
-                                    preferredQuality = com.seitharol.data.resolver.AudioQuality.LOW,
-                                    forceRefresh = true
-                                )
+                        if (isRawMovie) {
+                            resolveStreamForTrack(
+                                track = resolvedLocalTrack,
+                                isVideo = true,
+                                preferredQuality = com.seitharol.data.resolver.AudioQuality.LOW,
+                                forceRefresh = true
+                            )
+                        } else {
+                            // Fast failover with rotated InnerTube client first
+                            withTimeoutOrNull(10_000L) {
+                                if (!isVideoTrack) {
+                                    resolverEngine.resolveTrack(
+                                        track = resolvedLocalTrack.copy(audioUrl = ""),
+                                        preferredQuality = preferredQuality,
+                                        forceRefresh = true,
+                                        preferNonYoutubeFallback = false
+                                    )
+                                } else {
+                                    resolveStreamForTrack(
+                                        track = resolvedLocalTrack,
+                                        isVideo = true,
+                                        preferredQuality = com.seitharol.data.resolver.AudioQuality.LOW,
+                                        forceRefresh = true
+                                    )
+                                }
                             }
                         } ?: throw IllegalStateException("Unable to resolve playable stream for '${resolvedLocalTrack.title}'")
                     }
@@ -3756,6 +3812,7 @@ class AudioPlayerManager(
                     }
                 } else if ((player.playbackState == Player.STATE_BUFFERING || s.isBuffering) &&
                     !player.isPlaying &&
+                    !com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(current) &&
                     loadTrackJob?.isActive != true &&
                     retryJob?.isActive != true &&
                     bufferingWatchdogJob?.isActive != true

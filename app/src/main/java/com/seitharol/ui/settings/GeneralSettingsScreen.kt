@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.seitharol.data.preferences.AppSettingsManager
+import com.seitharol.data.preferences.MovieStreamQuality
 import com.seitharol.data.preferences.ThemeMode
 import com.seitharol.data.preferences.ThumbnailQuality
 import com.seitharol.data.resolver.AudioQuality
@@ -45,7 +46,7 @@ enum class InfoPageType(val title: String) {
 }
 
 private enum class SettingsDialogType {
-    NONE, THEME, STREAM_QUALITY, DOWNLOAD_QUALITY, THUMBNAIL_QUALITY, SLEEP_TIMER
+    NONE, THEME, STREAM_QUALITY, DOWNLOAD_QUALITY, THUMBNAIL_QUALITY, SLEEP_TIMER, MOVIE_STREAM_QUALITY
 }
 
 @Composable
@@ -132,6 +133,17 @@ fun GeneralSettingsScreen(
                     title = "Thumbnail & Artwork Quality",
                     subtitle = state.thumbnailQuality.label,
                     onClick = { activeDialog = SettingsDialogType.THUMBNAIL_QUALITY }
+                )
+            }
+        }
+
+        // 2b. MOVIE / SERIES STREAM QUALITY
+        item {
+            SettingsGroupCard(title = "Movie & Series Streaming") {
+                SettingsValueRow(
+                    title = "Stream Quality",
+                    subtitle = state.movieStreamQuality.label,
+                    onClick = { activeDialog = SettingsDialogType.MOVIE_STREAM_QUALITY }
                 )
             }
         }
@@ -319,6 +331,16 @@ fun GeneralSettingsScreen(
                 onDismiss = { activeDialog = SettingsDialogType.NONE }
             )
         }
+        SettingsDialogType.MOVIE_STREAM_QUALITY -> SingleChoiceSettingsDialog(
+            title = "Movie & Series Stream Quality",
+            options = MovieStreamQuality.entries.map { it.label },
+            selectedIndex = MovieStreamQuality.entries.indexOf(state.movieStreamQuality),
+            onSelect = { idx ->
+                settingsManager.setMovieStreamQuality(MovieStreamQuality.entries[idx])
+                activeDialog = SettingsDialogType.NONE
+            },
+            onDismiss = { activeDialog = SettingsDialogType.NONE }
+        )
         SettingsDialogType.NONE -> Unit
     }
 }

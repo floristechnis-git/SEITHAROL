@@ -20,6 +20,15 @@ enum class ThumbnailQuality(val label: String, val description: String) {
     HIGH("High Resolution", "Studio HD artwork on all screens")
 }
 
+enum class MovieStreamQuality(val label: String, val maxHeight: Int) {
+    LOWEST("240p (Lowest • Fastest • Saves Data)", 240),
+    LOW("360p (Low)", 360),
+    SD("480p SD (Balanced)", 480),
+    HD("720p HD", 720),
+    FHD("1080p FHD", 1080),
+    BEST("Best Available (No Limit)", Int.MAX_VALUE)
+}
+
 data class PersistedSettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val streamingQuality: AudioQuality = AudioQuality.LOW,
@@ -34,7 +43,8 @@ data class PersistedSettingsState(
     val stopImmediatelyOnNewTrack: Boolean = true,
     val alwaysOnScreenVideo: Boolean = true,
     val alwaysOnScreenMusic: Boolean = false,
-    val alwaysPlay: Boolean = false
+    val alwaysPlay: Boolean = false,
+    val movieStreamQuality: MovieStreamQuality = MovieStreamQuality.LOWEST
 )
 
 class AppSettingsManager(context: Context) {
@@ -76,7 +86,10 @@ class AppSettingsManager(context: Context) {
             stopImmediatelyOnNewTrack = prefs.getBoolean(KEY_STOP_IMMEDIATELY, true),
             alwaysOnScreenVideo = prefs.getBoolean(KEY_ALWAYS_ON_VIDEO, true),
             alwaysOnScreenMusic = prefs.getBoolean(KEY_ALWAYS_ON_MUSIC, false),
-            alwaysPlay = prefs.getBoolean(KEY_ALWAYS_PLAY, false)
+            alwaysPlay = prefs.getBoolean(KEY_ALWAYS_PLAY, false),
+            movieStreamQuality = runCatching {
+                MovieStreamQuality.valueOf(prefs.getString(KEY_MOVIE_STREAM_QUALITY, MovieStreamQuality.LOWEST.name) ?: MovieStreamQuality.LOWEST.name)
+            }.getOrDefault(MovieStreamQuality.LOWEST)
         )
     }
 
@@ -98,6 +111,11 @@ class AppSettingsManager(context: Context) {
     fun setAlwaysPlay(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ALWAYS_PLAY, enabled).apply()
         _state.value = _state.value.copy(alwaysPlay = enabled)
+    }
+
+    fun setMovieStreamQuality(quality: MovieStreamQuality) {
+        prefs.edit().putString(KEY_MOVIE_STREAM_QUALITY, quality.name).apply()
+        _state.value = _state.value.copy(movieStreamQuality = quality)
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -186,6 +204,7 @@ class AppSettingsManager(context: Context) {
         private const val KEY_ALWAYS_ON_VIDEO = "always_on_screen_video"
         private const val KEY_ALWAYS_ON_MUSIC = "always_on_screen_music"
         private const val KEY_ALWAYS_PLAY = "always_play_mode"
+        private const val KEY_MOVIE_STREAM_QUALITY = "movie_stream_quality"
 
         @Volatile
         private var INSTANCE: AppSettingsManager? = null

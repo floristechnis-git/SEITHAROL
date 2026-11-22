@@ -439,20 +439,60 @@ fun VideoDetailsDescriptionSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isMovieTrack = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)
+
+    // For movie/series tracks: fetch TitlePreview (uses cached data) for the real synopsis.
+    // For regular YouTube videos: fetch InnerTube video description.
+    var moviePreview by remember(track.id) {
+        mutableStateOf<com.seitharol.data.resolver.VidLinkRawMovieStreamer.TitlePreview?>(null)
+    }
     var details by remember(track.id) { mutableStateOf<VideoDescriptionMetadata?>(null) }
-    var isLoading by remember(track.id) { mutableStateOf(!track.isLocalOnlyTrack) }
+    var isLoading by remember(track.id) { mutableStateOf(true) }
 
     LaunchedEffect(track.id) {
-        if (!track.isLocalOnlyTrack) {
-            isLoading = true
+        isLoading = true
+        if (isMovieTrack) {
+            moviePreview = runCatching {
+                com.seitharol.data.resolver.VidLinkRawMovieStreamer.fetchTitlePreview(track)
+            }.getOrNull()
+        } else if (!track.isLocalOnlyTrack) {
             details = InnerTubeStreamExtractor.fetchVideoDetailsDescription(
                 videoId = track.id,
                 fallbackTitle = track.title,
                 fallbackArtist = track.artist
             )
-            isLoading = false
         }
+        isLoading = false
     }
+
+    // Resolved description: movie synopsis first, then YT description, then nothing
+    val resolvedTitle = moviePreview?.title?.takeIf { it.isNotBlank() }
+        ?: details?.title?.takeIf { it.isNotBlank() }
+        ?: track.title
+    val resolvedSubtitle = if (isMovieTrack) {
+        buildString {
+            val p = moviePreview
+            if (p != null) {
+                val parts = listOfNotNull(
+                    if (p.isSeries) "TV Series" else "Movie",
+                    p.year.takeIf { it.isNotBlank() },
+                    p.rating.takeIf { it.isNotBlank() }?.let { "IMDb $it" },
+                    p.runtime.takeIf { it.isNotBlank() }
+                )
+                append(parts.joinToString(" • "))
+            } else {
+                append(track.artist)
+            }
+        }
+    } else {
+        details?.author?.takeIf { it.isNotBlank() } ?: track.artist
+    }
+    val resolvedDesc = if (isMovieTrack) {
+        moviePreview?.description?.trim().orEmpty()
+    } else {
+        details?.description?.trim().orEmpty()
+    }
+    val sheetTitle = if (isMovieTrack) "Movie Details" else "Video Details"
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -464,7 +504,7 @@ fun VideoDetailsDescriptionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .heightIn(max = 560.dp)
                 .padding(horizontal = 22.dp, vertical = 8.dp)
                 .navigationBarsPadding()
         ) {
@@ -474,7 +514,7 @@ fun VideoDetailsDescriptionSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Video Details",
+                    text = sheetTitle,
                     fontFamily = SyneFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
@@ -491,9 +531,9 @@ fun VideoDetailsDescriptionSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Full untruncated video title
+            // Full title
             Text(
-                text = details?.title?.takeIf { it.isNotBlank() } ?: track.title,
+                text = resolvedTitle,
                 fontFamily = SyneFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 17.sp,
@@ -508,36 +548,50 @@ fun VideoDetailsDescriptionSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-
-
                 Text(
-                    text = details?.author?.takeIf { it.isNotBlank() } ?: track.artist,
+                    text = resolvedSubtitle,
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = if (onVisitChannel != null && track.isNavigableArtist) {
+                    modifier = if (!isMovieTrack && onVisitChannel != null && track.isNavigableArtist) {
                         Modifier.clickable { onVisitChannel() }
                     } else Modifier
                 )
 
-                Text(
-                    text = "• ${track.durationFormatted}",
-                    fontFamily = OutfitFontFamily,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                )
+                if (!isMovieTrack) {
+                    Text(
+                        text = "• ${track.durationFormatted}",
+                        fontFamily = OutfitFontFamily,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    )
+                }
             }
 
-            val viewCount = details?.viewCountText?.takeIf { it.isNotBlank() }
-            if (viewCount != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "$viewCount views",
-                    fontFamily = OutfitFontFamily,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            // For movies: show genre chips; for YT: view count
+            if (isMovieTrack && moviePreview != null) {
+                val genres = moviePreview!!.genres
+                if (genres.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = genres.joinToString(" · "),
+                        fontFamily = OutfitFontFamily,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else {
+                val viewCount = details?.viewCountText?.takeIf { it.isNotBlank() }
+                if (viewCount != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "$viewCount views",
+                        fontFamily = OutfitFontFamily,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -550,7 +604,6 @@ fun VideoDetailsDescriptionSheet(
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
             ) {
-                val descText = details?.description?.trim().orEmpty()
                 when {
                     isLoading -> {
                         Row(
@@ -564,16 +617,16 @@ fun VideoDetailsDescriptionSheet(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Loading video description...",
+                                text = if (isMovieTrack) "Loading synopsis..." else "Loading video description...",
                                 fontFamily = OutfitFontFamily,
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    descText.isNotBlank() -> {
+                    resolvedDesc.isNotBlank() -> {
                         Text(
-                            text = descText,
+                            text = resolvedDesc,
                             fontFamily = OutfitFontFamily,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
@@ -591,7 +644,7 @@ fun VideoDetailsDescriptionSheet(
                     }
                     else -> {
                         Text(
-                            text = "No additional description provided for this video.",
+                            text = if (isMovieTrack) "No synopsis available for this title." else "No additional description provided for this video.",
                             fontFamily = OutfitFontFamily,
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

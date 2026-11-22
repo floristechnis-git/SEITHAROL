@@ -209,7 +209,7 @@ fun TrackCard(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    val dismissKeyboardIfOpen = {
+    val dismissKeyboardIfOpen: () -> Unit = {
         runCatching {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
@@ -223,9 +223,12 @@ fun TrackCard(
     }
     val cardBorder: BorderStroke? = null
 
+    val isVideoCard = track.isVideoTrack
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (isVideoCard) Modifier.padding(horizontal = 14.dp, vertical = 7.dp) else Modifier)
             .clip(RoundedCornerShape(16.dp))
             .clickable {
                 dismissKeyboardIfOpen()
@@ -236,21 +239,18 @@ fun TrackCard(
         border = cardBorder,
         shape = RoundedCornerShape(16.dp)
     ) {
-        val isVideoCard = track.isVideoTrack
-
         if (isVideoCard) {
             // ── STACKED CARD for 16:9 content (Movies / YouTube) ──────────────
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 0.dp, vertical = 0.dp)
                     .fillMaxWidth()
             ) {
-                // Big 16:9 thumbnail on top
+                // Big 16:9 thumbnail on top with full rounded corners
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -315,18 +315,18 @@ fun TrackCard(
                     }
                 }
 
-                // Text area below thumbnail
+                // Text area below thumbnail — title full width, metadata + actions on right
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                        .padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 6.dp)
                 ) {
-                    // Title — full width, up to 2 lines
+                    // Title — full width, wraps up to 2 lines
                     Text(
                         text = track.title,
                         color = SeitharolTextPrimary,
-                        fontSize = 14.5.sp,
-                        lineHeight = 19.sp,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
                         fontFamily = OutfitFontFamily,
                         fontWeight = if (isPlaying || isHighlightedOfficial) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 2,
@@ -335,8 +335,8 @@ fun TrackCard(
                             .fillMaxWidth()
                             .padding(end = 4.dp)
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    // Metadata row + Like + More in same line
+                    Spacer(modifier = Modifier.height(3.dp))
+                    // Metadata row + Like + More in same line (relocated beside metadata)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -354,58 +354,47 @@ fun TrackCard(
                         Text(
                             text = subtitleText ?: "${track.artist} • ${track.durationFormatted}",
                             color = SeitharolTextSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontFamily = OutfitFontFamily,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        // Like + 3-dot pill (same as music row, just relocated here)
-                        Surface(
+                        Spacer(modifier = Modifier.width(6.dp))
+
+                        // Like icon button
+                        IconButton(
                             onClick = {
                                 dismissKeyboardIfOpen()
                                 onLikeClick()
                             },
-                            shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 0.dp, bottomEnd = 0.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(30.dp)
                                 .testTag("track_like_btn_${track.id}")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (track.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = if (track.isLiked) "Unlike" else "Like",
-                                    tint = if (track.isLiked) SeitharolRedHeart else SeitharolTextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = if (track.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = if (track.isLiked) "Unlike" else "Like",
+                                tint = if (track.isLiked) SeitharolRedHeart else SeitharolTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(18.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        )
+
+                        // 3-dot overflow icon button
                         Box {
-                            Surface(
+                            IconButton(
                                 onClick = {
                                     dismissKeyboardIfOpen()
                                     if (onOptionsClick != null) onOptionsClick() else showMenu = true
                                 },
-                                shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 10.dp, bottomEnd = 10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = "More actions",
-                                        tint = SeitharolTextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "More actions",
+                                    tint = SeitharolTextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                             // Reuse the same dropdown menu (defined below in Row-layout path)
                             VideoStackedDropdownMenu(

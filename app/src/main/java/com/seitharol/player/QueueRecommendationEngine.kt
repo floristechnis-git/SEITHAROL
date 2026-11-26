@@ -55,7 +55,7 @@ object QueueRecommendationEngine {
                 .trim()
             val similarMovies = runCatching {
                 val searched = if (movieQuery.length >= 2) {
-                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.searchMoviesAndSeries(movieQuery, limit = limit)
+                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.searchMovies(movieQuery, limit = limit)
                 } else emptyList()
                 val trending = if (searched.size < 4) {
                     com.seitharol.data.resolver.VidLinkRawMovieStreamer.fetchTrendingMovieSuggestions(limit = limit)

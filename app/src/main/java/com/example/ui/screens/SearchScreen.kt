@@ -1360,7 +1360,7 @@ fun SearchScreen(
                                                     onDownloadClick = { tier -> viewModel.startDownload(movieTrack, tier) },
                                                     onPlayNextClick = { viewModel.playNext(movieTrack) },
                                                     onAddToQueueClick = { viewModel.addToQueue(movieTrack) },
-                                                    onAddToPlaylistClick = { onAddToPlaylist(movieTrack) },
+                                                    onAddToPlaylistClick = { trackToAddToPlaylist = movieTrack },
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
                                             }

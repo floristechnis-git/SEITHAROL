@@ -5408,7 +5408,6 @@ fun PlayerRelatedModalSheet(
  *   line emphasis purely via GPU-accelerated graphicsLayer (scaleX, scaleY, alpha).
  */
 @Composable
-@Composable
 private fun LyricsSyncControlBar(
     lyricOffsetMs: Long,
     onAdjustOffset: (Long) -> Unit,
@@ -5480,6 +5479,7 @@ private fun LyricsSyncControlBar(
     }
 }
 
+@Composable
 private fun SmoothSyncedLyricsList(
     lyricLines: List<com.example.data.model.LyricsLine>,
     activeLyricIndex: Int,

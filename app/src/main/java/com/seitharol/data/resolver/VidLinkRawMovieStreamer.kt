@@ -184,7 +184,7 @@ object VidLinkRawMovieStreamer {
             queries.map { q ->
                 async(Dispatchers.IO) {
                     withTimeoutOrNull(4_000L) {
-                        runCatching { searchMoviesAndSeries(q, limit = 5) }.getOrDefault(emptyList())
+                        runCatching { searchMovies(q, limit = 5) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
             }.awaitAll().flatten()

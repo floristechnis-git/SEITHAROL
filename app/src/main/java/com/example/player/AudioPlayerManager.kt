@@ -697,10 +697,9 @@ class AudioPlayerManager(
                                 .firstOrNull { it.videoId.length == 11 }
                     }.getOrNull()
                     if (ytMovieCand != null) {
-                        val ytStream = InnerTubeStreamExtractor.resolvePlayableVideoStreamUrl(
-                            videoId = ytMovieCand.videoId,
-                            maxHeight = movieQualityCap
-                        )
+                        val ytStream = InnerTubeStreamExtractor.resolveRawVideoStreamById(
+                            videoId = ytMovieCand.videoId
+                        ).getOrNull()
                         if (!ytStream.isNullOrBlank()) {
                             return ResolvedStream(
                                 videoId = ytMovieCand.videoId,

@@ -108,6 +108,8 @@ class AudioPlayerManager(
     private var isAppInForeground: Boolean = true
     @Volatile
     private var activeMovieRawStream: com.seitharol.data.resolver.VidLinkRawMovieStreamer.RawMovieStream? = null
+    private val movieStreamsByUrl = java.util.concurrent.ConcurrentHashMap<String, com.seitharol.data.resolver.VidLinkRawMovieStreamer.RawMovieStream>()
+    private var playbackLoadGeneration = 0L
     private var shortClipRecoveryTrackId: String? = null
     private var shortClipRecoveryCount = 0
     private var lastLyricsFetchDurationSec: Long = 0L
@@ -404,6 +406,7 @@ class AudioPlayerManager(
 
     var isAutoplayEnabled: Boolean = true
     private var isFetchingAutoplay = false
+    private var pendingAutoplayAdvanceTrackId: String? = null
 
     private val _activePreviewTrackId = MutableStateFlow<String?>(null)
     val activePreviewTrackId: StateFlow<String?> = _activePreviewTrackId.asStateFlow()
@@ -545,14 +548,14 @@ class AudioPlayerManager(
                 isShuffle = savedShuffle,
                 isPlaying = false,
                 isBuffering = false,
-                lyricLines = localLyrics,
-                activeLyricIndex = activeIdx,
+                lyricLines = if (restoredTrack.isVideoTrack) emptyList() else localLyrics,
+                activeLyricIndex = if (restoredTrack.isVideoTrack) -1 else activeIdx,
                 isSingleTrackPlayback = root.optBoolean("isSingleTrackPlayback", false),
                 isPartOfPlaylist = root.optBoolean("isPartOfPlaylist", true),
                 isVideoMode = restoredTrack.genre.equals("YouTube Video", ignoreCase = true) ||
                     restoredTrack.album.equals("YouTube Video", ignoreCase = true)
             )
-            if (localLyrics.isEmpty()) {
+            if (!restoredTrack.isVideoTrack && localLyrics.isEmpty()) {
                 ensureLyricsLoaded(forceRetry = false)
             }
         }
@@ -681,16 +684,49 @@ class AudioPlayerManager(
                 track = track,
                 forceRefresh = forceRefresh,
                 maxHeight = movieQualityCap
-            ) ?: throw IllegalStateException(
-                if (track.preferredAudioLanguage.isBlank()) {
-                    "Unable to extract raw movie stream for '${track.title}'"
-                } else {
-                    val language = com.seitharol.data.resolver.VidLinkRawMovieStreamer
-                        .audioLanguageLabel(track.preferredAudioLanguage)
-                    "No playable $language audio source was found for '${track.title}'"
-                }
             )
-            activeMovieRawStream = movieStream
+            if (movieStream == null) {
+                // Fallback for rare/classic/indie movies (e.g. "The Enchanted Mountain") missing on VidLink/Videasy/VidZee/VidSrc:
+                // search YouTube for a full-length playable video stream before failing.
+                if (track.preferredAudioLanguage.isBlank()) {
+                    val cleanTitle = track.title.substringBefore(" • ").trim()
+                    val ytMovieCand = runCatching {
+                        InnerTubeStreamExtractor.searchAllYoutubeVideos("$cleanTitle full movie", limit = 6)
+                            .firstOrNull { it.videoId.length == 11 && (it.durationSeconds >= 1200 || it.durationSeconds == 0) }
+                            ?: InnerTubeStreamExtractor.searchAllYoutubeVideos("$cleanTitle movie", limit = 5)
+                                .firstOrNull { it.videoId.length == 11 }
+                    }.getOrNull()
+                    if (ytMovieCand != null) {
+                        val ytStream = InnerTubeStreamExtractor.resolvePlayableVideoStreamUrl(
+                            videoId = ytMovieCand.videoId,
+                            maxHeight = movieQualityCap
+                        )
+                        if (!ytStream.isNullOrBlank()) {
+                            return ResolvedStream(
+                                videoId = ytMovieCand.videoId,
+                                streamUrl = ytStream,
+                                itag = 18,
+                                codec = "MP4",
+                                bitrate = "YT Movie Fallback",
+                                expiresAtMs = System.currentTimeMillis() + 5 * 60 * 60 * 1000L,
+                                isLocal = false,
+                                resolvedBy = "YouTube Movie Fallback",
+                                latencyMs = 0
+                            )
+                        }
+                    }
+                }
+                throw IllegalStateException(
+                    if (track.preferredAudioLanguage.isBlank()) {
+                        "Unable to extract raw movie stream for '${track.title}'"
+                    } else {
+                        val language = com.seitharol.data.resolver.VidLinkRawMovieStreamer
+                            .audioLanguageLabel(track.preferredAudioLanguage)
+                        "No playable $language audio source was found for '${track.title}'"
+                    }
+                )
+            }
+            movieStreamsByUrl[movieStream.streamUrl] = movieStream
             return ResolvedStream(
                 videoId = track.id,
                 streamUrl = movieStream.streamUrl,
@@ -703,7 +739,6 @@ class AudioPlayerManager(
                 latencyMs = 0
             )
         }
-        activeMovieRawStream = null
         if (isVideo && !track.isDownloaded && track.localPath.isNullOrBlank()) {
             var ytId = InnerTubeStreamExtractor.extractVideoId(track.id)
             if (ytId.isNullOrBlank() && track.title.isNotBlank()) {
@@ -1031,7 +1066,6 @@ class AudioPlayerManager(
                                 }
                                 val activelyPlaying = userRequestedPlay && playWhenReady
                                 val detectedRatio = computeVideoAspectRatio(videoSize)
-                                val hasRenderedVideo = _state.value.isVideoFrameRendered || detectedRatio != null
                                 val pos = currentPosition.coerceAtLeast(0L)
                                 val rawBufPos = bufferedPosition.coerceAtLeast(pos)
                                 val isLocalOrDiskCached = _state.value.activeStream?.isLocal == true ||
@@ -1050,7 +1084,6 @@ class AudioPlayerManager(
                                     durationMs = safeDur,
                                     bufferedPositionMs = realBufPos,
                                     bufferedFraction = realBufFrac,
-                                    isVideoFrameRendered = hasRenderedVideo,
                                     videoAspectRatio = detectedRatio ?: _state.value.videoAspectRatio
                                 )
                                 trackRetryCount = 0
@@ -1124,10 +1157,7 @@ class AudioPlayerManager(
                         if (!isVid) return
                         val detectedRatio = computeVideoAspectRatio(videoSize)
                         if (detectedRatio != null) {
-                            _state.value = _state.value.copy(
-                                isVideoFrameRendered = true,
-                                videoAspectRatio = detectedRatio
-                            )
+                            _state.value = _state.value.copy(videoAspectRatio = detectedRatio)
                         }
                     }
 
@@ -1444,9 +1474,7 @@ class AudioPlayerManager(
                         }
 
                         override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                            if (videoSize.width > 0 && videoSize.height > 0 && !_state.value.isVideoFrameRendered) {
-                                _state.value = _state.value.copy(isVideoFrameRendered = true)
-                            }
+                            // Video dimensions do not confirm that this surface rendered a frame.
                         }
 
                         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1670,9 +1698,11 @@ class AudioPlayerManager(
                     sourceUrl
                 }
                 val parsedUri = parseSourceUri(singleUrl)
-                val movieMeta = activeMovieRawStream.takeIf {
+                val movieMeta = movieStreamsByUrl[singleUrl].takeIf {
                     com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)
                 }
+                // Metadata is accepted only for the exact resolved URL, never from a cancelled load.
+                activeMovieRawStream = movieMeta
                 val baseMediaItem = track.toMediaItem(parsedUri)
                 val mediaItem = if (movieMeta != null) {
                     val builder = baseMediaItem.buildUpon()
@@ -1713,21 +1743,12 @@ class AudioPlayerManager(
                         .setAllowCrossProtocolRedirects(true)
                         .setDefaultRequestProperties(headers)
                     val movieSourceFactory = DefaultMediaSourceFactory(movieHttpFactory)
-                    val movieSource = runCatching {
-                        if (movieMeta.isHls || singleUrl.contains(".m3u8", ignoreCase = true)) {
-                            androidx.media3.exoplayer.hls.HlsMediaSource.Factory(movieHttpFactory)
-                                .setAllowChunklessPreparation(true)
-                                .createMediaSource(mediaItem)
-                        } else {
-                            movieSourceFactory.createMediaSource(mediaItem)
-                        }
-                    }.getOrElse {
-                        val fbUrl = movieMeta.fallbackUrl ?: singleUrl
-                        val fbIsHls = fbUrl.contains(".m3u8", ignoreCase = true)
-                        val fbItem = track.toMediaItem(parseSourceUri(fbUrl)).buildUpon()
-                            .setMimeType(if (fbIsHls) androidx.media3.common.MimeTypes.APPLICATION_M3U8 else null)
-                            .build()
-                        movieSourceFactory.createMediaSource(fbItem)
+                    val movieSource = if (movieMeta.isHls || singleUrl.contains(".m3u8", ignoreCase = true)) {
+                        androidx.media3.exoplayer.hls.HlsMediaSource.Factory(movieHttpFactory)
+                            .setAllowChunklessPreparation(true)
+                            .createMediaSource(mediaItem)
+                    } else {
+                        movieSourceFactory.createMediaSource(mediaItem)
                     }
                     if (effectiveStartPos > 0L) {
                         player.setMediaSource(movieSource, effectiveStartPos)
@@ -2349,7 +2370,11 @@ class AudioPlayerManager(
         preferNonYoutubeFallback: Boolean = false
     ) {
         val current = _state.value.queue.getOrNull(_state.value.currentIndex) ?: _state.value.currentTrack ?: return
+        val loadGeneration = ++playbackLoadGeneration
+        pendingAutoplayAdvanceTrackId = null
         prefetchedTrackId = null
+        activeMovieRawStream = null
+        movieStreamsByUrl.clear()
         clearAppClosingFlag()
         userRequestedPlay = true
         lastLoadStartedAtMs = System.currentTimeMillis()
@@ -2411,14 +2436,14 @@ class AudioPlayerManager(
                     isBuffering = true,
                     durationMs = expectedDuration,
                     currentPositionMs = initialPos,
-                    lyricLines = localLyrics,
-                    isLyricsLoading = localLyrics.isEmpty() && !resolverEngine.isOfflineMode.value,
-                    activeLyricIndex = initialLyricIdx,
+                    lyricLines = if (isVideoTrack) emptyList() else localLyrics,
+                    isLyricsLoading = !isVideoTrack && localLyrics.isEmpty() && !resolverEngine.isOfflineMode.value,
+                    activeLyricIndex = if (isVideoTrack) -1 else initialLyricIdx,
                     isVideoMode = isVideoTrack,
                     isVideoFrameRendered = if (isSameTrack) _state.value.isVideoFrameRendered else false
                 )
 
-                if (localLyrics.isEmpty()) {
+                if (!isVideoTrack && localLyrics.isEmpty()) {
                     ensureLyricsLoaded(forceRetry = true)
                 }
 
@@ -2555,7 +2580,10 @@ class AudioPlayerManager(
                     Triple(resolvedLocalTrack, resolvedStream, localRatio)
                 }
 
-                if (!isActive || !userRequestedPlay || _state.value.currentTrack?.id != current.id) {
+                val activeTrack = _state.value.currentTrack
+                if (!isActive || !userRequestedPlay || playbackLoadGeneration != loadGeneration ||
+                    activeTrack?.id != current.id || activeTrack.preferredAudioLanguage != current.preferredAudioLanguage
+                ) {
                     if (!userRequestedPlay) {
                         isRetryingOrLoading = false
                         _state.value = _state.value.copy(isBuffering = false, isPlaying = false)
@@ -2581,7 +2609,10 @@ class AudioPlayerManager(
                 }
                 throw e
             } catch (e: Exception) {
-                if (!isActive || !userRequestedPlay || _state.value.currentTrack?.id != current.id) return@launch
+                val activeTrack = _state.value.currentTrack
+                if (!isActive || !userRequestedPlay || playbackLoadGeneration != loadGeneration ||
+                    activeTrack?.id != current.id || activeTrack.preferredAudioLanguage != current.preferredAudioLanguage
+                ) return@launch
                 bufferingWatchdogJob?.cancel()
                 isRetryingOrLoading = false
                 userRequestedPlay = false
@@ -3073,6 +3104,7 @@ class AudioPlayerManager(
     }
 
     fun next() {
+        pendingAutoplayAdvanceTrackId = null
         val queue = _state.value.queue
         if (queue.isEmpty()) return
         hasUserInitiatedPlaybackThisSession = true
@@ -3290,6 +3322,7 @@ class AudioPlayerManager(
     }
 
     private fun markTrackEndedForReplay() {
+        pendingAutoplayAdvanceTrackId = null
         userRequestedPlay = false
         isRetryingOrLoading = false
         seekBufferingDebounceJob?.cancel()
@@ -3367,13 +3400,11 @@ class AudioPlayerManager(
                 RepeatMode.OFF -> {
                     val isLast = _state.value.currentIndex >= _state.value.queue.lastIndex
                     val current = _state.value.currentTrack
-                    val isVideo = _state.value.isVideoMode || current?.isVideoTrack == true
                     val isLocalSingleOrOffline = resolverEngine.isOfflineMode.value ||
                         (current?.isLocalOnlyTrack == true && _state.value.queue.all { it.isLocalOnlyTrack })
-                    // When Autoplay is OFF during video playback (or at the end of a queue), stop and show the Replay button!
-                    if (!isAutoplayEnabled && (isVideo || isLast)) {
-                        markTrackEndedForReplay()
-                    } else if (isLast && !_state.value.isShuffle) {
+                    // Autoplay controls recommendations at queue end, not advancement through
+                    // tracks that are already queued.
+                    if (isLast && !_state.value.isShuffle) {
                         if (isAutoplayEnabled && !isLocalSingleOrOffline) {
                             triggerAutoplayNext()
                         } else {
@@ -3432,9 +3463,14 @@ class AudioPlayerManager(
                     additionalExcludedSignatures = sessionPlayedSignatures.toSet()
                 )
                 val nextRec = recommendations.firstOrNull { rec ->
-                    val recIsVideo = rec.source.equals("YOUTUBE_VIDEO", ignoreCase = true) || rec.album.equals("YouTube Video", ignoreCase = true)
+                    val recIsVideo = rec.source.equals("YOUTUBE_VIDEO", ignoreCase = true) ||
+                        rec.album.equals("YouTube Video", ignoreCase = true) ||
+                        rec.album.equals("Raw Movie", ignoreCase = true) ||
+                        rec.album.equals("Raw Series", ignoreCase = true)
                     _state.value.queue.none { it.id == rec.id } &&
                         (if (isCurrentVideo) recIsVideo else !recIsVideo)
+                } ?: recommendations.firstOrNull { rec ->
+                    _state.value.queue.none { it.id == rec.id }
                 }
                 if (nextRec != null && isAutoplayEnabled) {
                     val newTrack = Track(
@@ -3460,13 +3496,32 @@ class AudioPlayerManager(
             } catch (e: Exception) {
                 Log.w(TAG, "Prefetch autoplay failed: ${e.message}")
             } finally {
-                isFetchingAutoplay = false
+                withContext(Dispatchers.Main) {
+                    isFetchingAutoplay = false
+                    val pendingTrackId = pendingAutoplayAdvanceTrackId
+                    pendingAutoplayAdvanceTrackId = null
+                    if (pendingTrackId != null && _state.value.currentTrack?.id == pendingTrackId) {
+                        if (_state.value.currentIndex < _state.value.queue.lastIndex || _state.value.isShuffle) {
+                            next()
+                        } else {
+                            markTrackEndedForReplay()
+                        }
+                    }
+                }
             }
         }
     }
 
     fun triggerAutoplayNext() {
-        if (isFetchingAutoplay || resolverEngine.isOfflineMode.value) return
+        val requestingTrackId = _state.value.currentTrack?.id
+        if (isFetchingAutoplay) {
+            pendingAutoplayAdvanceTrackId = requestingTrackId
+            return
+        }
+        if (resolverEngine.isOfflineMode.value) {
+            markTrackEndedForReplay()
+            return
+        }
         val current = _state.value.currentTrack ?: _state.value.queue.lastOrNull()
         if (current == null) {
             markTrackEndedForReplay()
@@ -3518,9 +3573,14 @@ class AudioPlayerManager(
                     additionalExcludedSignatures = sessionPlayedSignatures.toSet()
                 )
                 val nextRec = recommendations.firstOrNull { rec ->
-                    val recIsVideo = rec.source.equals("YOUTUBE_VIDEO", ignoreCase = true) || rec.album.equals("YouTube Video", ignoreCase = true)
+                    val recIsVideo = rec.source.equals("YOUTUBE_VIDEO", ignoreCase = true) ||
+                        rec.album.equals("YouTube Video", ignoreCase = true) ||
+                        rec.album.equals("Raw Movie", ignoreCase = true) ||
+                        rec.album.equals("Raw Series", ignoreCase = true)
                     _state.value.queue.none { it.id == rec.id } &&
                         (if (isCurrentVideo) recIsVideo else !recIsVideo)
+                } ?: recommendations.firstOrNull { rec ->
+                    _state.value.queue.none { it.id == rec.id }
                 }
                 if (nextRec != null && isAutoplayEnabled) {
                     val newTrack = Track(
@@ -3606,6 +3666,15 @@ class AudioPlayerManager(
 
     fun ensureLyricsLoaded(forceRetry: Boolean = false) {
         val track = _state.value.currentTrack ?: return
+        if (track.isVideoTrack || _state.value.isVideoMode) {
+            lyricsFetchJob?.cancel()
+            _state.value = _state.value.copy(
+                lyricLines = emptyList(),
+                activeLyricIndex = -1,
+                isLyricsLoading = false
+            )
+            return
+        }
         if (!forceRetry && _state.value.lyricLines.isNotEmpty()) return
         if (!forceRetry && lyricsFetchJob?.isActive == true && lastLyricsFetchTrackId == track.id) return
 
@@ -3648,7 +3717,8 @@ class AudioPlayerManager(
                     forceRefresh = forceRetry
                 )
                 withContext(Dispatchers.Main) {
-                    if (_state.value.currentTrack?.id == track.id) {
+                    val activeTrack = _state.value.currentTrack
+                    if (activeTrack?.id == track.id && !activeTrack.isVideoTrack && !_state.value.isVideoMode) {
                         if (fetchedLines.isNotEmpty()) {
                             val livePos = (exoPlayer?.currentPosition?.takeIf { it > 0L } ?: _state.value.currentPositionMs).coerceAtLeast(0L)
                             val updatedIdx = fetchedLines.indexOfLast {
@@ -3762,7 +3832,7 @@ class AudioPlayerManager(
         }.getOrNull()
     }
 
-    fun attachVideoTextureView(textureView: android.view.TextureView?) {
+    fun attachVideoTextureView(textureView: android.view.TextureView?, forceRebind: Boolean = false) {
         try {
             ensurePlayerInitialized()
             if (textureView == null) {
@@ -3806,21 +3876,26 @@ class AudioPlayerManager(
             // ExoPlayerImpl.setVideoTextureView() unconditionally calls removeSurfaceCallbacks() and creates
             // a new Surface(surfaceTexture), which tears down MediaCodec's output surface on every recomposition!
             if (attachedTextureView === textureView && attachedTexturePlayer === targetPlayer) {
-                val detectedRatio = computeVideoAspectRatio(targetPlayer.videoSize)
-                if (detectedRatio != null && (!_state.value.isVideoFrameRendered || _state.value.videoAspectRatio != detectedRatio)) {
-                    _state.value = _state.value.copy(
-                        isVideoFrameRendered = true,
-                        videoAspectRatio = detectedRatio
-                    )
+                // Avoid tearing down an already-bound healthy TextureView during fullscreen rotation or recomposition,
+                // which stalls MediaCodec into a frozen frame while audio keeps playing.
+                if (!forceRebind || (textureView.isAvailable && _state.value.isVideoFrameRendered)) {
+                    val detectedRatio = computeVideoAspectRatio(targetPlayer.videoSize)
+                    if (detectedRatio != null && _state.value.videoAspectRatio != detectedRatio) {
+                        _state.value = _state.value.copy(videoAspectRatio = detectedRatio)
+                    }
+                    return
                 }
-                return
             }
 
+            if (forceRebind && attachedTexturePlayer != null && attachedTextureView != null && attachedTextureView !== textureView) {
+                runCatching { attachedTexturePlayer?.clearVideoTextureView(attachedTextureView) }
+            }
             if (attachedTexturePlayer != null && attachedTextureView != null && attachedTextureView !== textureView) {
                 runCatching { attachedTexturePlayer?.clearVideoTextureView(attachedTextureView) }
             }
             attachedTextureView = textureView
             attachedTexturePlayer = targetPlayer
+            _state.value = _state.value.copy(isVideoFrameRendered = false)
             targetPlayer.setVideoTextureView(textureView)
             // Nudge decoder when attaching a new TextureView in STATE_READY so paused/switching video never shows a black screen
             runCatching {
@@ -3830,10 +3905,7 @@ class AudioPlayerManager(
             }
             val detectedRatio = computeVideoAspectRatio(targetPlayer.videoSize)
             if (detectedRatio != null) {
-                _state.value = _state.value.copy(
-                    isVideoFrameRendered = true,
-                    videoAspectRatio = detectedRatio
-                )
+                _state.value = _state.value.copy(videoAspectRatio = detectedRatio)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "attachVideoTextureView error: ${t.message}")

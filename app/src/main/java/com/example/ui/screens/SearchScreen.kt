@@ -472,7 +472,7 @@ fun SearchScreen(
                             ),
                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(
                                 onSearch = {
-                                    if (query.isNotBlank()) {
+                                    if (query.isNotBlank() && currentProvider != com.example.ui.ProviderFilter.MOVIES) {
                                         appPreferences.addRecentSearch(query.trim())
                                     }
                                     focusManager.clearFocus()
@@ -1313,19 +1313,58 @@ fun SearchScreen(
                             }
 
                             if (displayedTracks.isEmpty() && currentProvider == com.example.ui.ProviderFilter.MOVIES && !hasActiveSearchQuery && !isSearchingOnline) {
-                                item(key = "movies_search_prompt") {
-                                    Box(
+                                item(key = "movies_suggestions_section") {
+                                    var suggestedMovies by remember { mutableStateOf<List<com.example.data.model.Track>>(emptyList()) }
+                                    var isLoadingMovieSug by remember { mutableStateOf(true) }
+                                    LaunchedEffect(Unit) {
+                                        isLoadingMovieSug = true
+                                        suggestedMovies = runCatching {
+                                            com.seitharol.data.resolver.VidLinkRawMovieStreamer.fetchTrendingMovieSuggestions(limit = 12)
+                                        }.getOrDefault(emptyList())
+                                        isLoadingMovieSug = false
+                                    }
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 24.dp, vertical = 44.dp),
-                                        contentAlignment = Alignment.Center
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = "Search any movie or TV series (e.g., The Mentalist, Inception)",
-                                            color = SeitharolTextSecondary,
-                                            fontSize = 14.sp,
-                                            fontFamily = OutfitFontFamily
+                                            text = "Suggested Movies & Series",
+                                            fontFamily = SyneFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp,
+                                            color = SeitharolDark,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                                         )
+                                        if (isLoadingMovieSug && suggestedMovies.isEmpty()) {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(2.dp)
+                                                    .clip(RoundedCornerShape(1.dp)),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                        } else {
+                                            suggestedMovies.forEach { movieTrack ->
+                                                TrackCard(
+                                                    track = movieTrack,
+                                                    isPlaying = playerState.currentTrack?.id == movieTrack.id,
+                                                    subtitleText = movieTrack.artist,
+                                                    onTrackClick = {
+                                                        dismissSearchKeyboard()
+                                                        onOpenMovieDetail(movieTrack)
+                                                    },
+                                                    onLikeClick = { viewModel.toggleLike(movieTrack) },
+                                                    onDownloadClick = { tier -> viewModel.startDownload(movieTrack, tier) },
+                                                    onPlayNextClick = { viewModel.playNext(movieTrack) },
+                                                    onAddToQueueClick = { viewModel.addToQueue(movieTrack) },
+                                                    onAddToPlaylistClick = { onAddToPlaylist(movieTrack) },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             } else if (displayedTracks.isEmpty() && ((!isSearchingOnline && hasCompletedOnlineSearch && hasActiveSearchQuery) || currentProvider == com.example.ui.ProviderFilter.LOCAL)) {

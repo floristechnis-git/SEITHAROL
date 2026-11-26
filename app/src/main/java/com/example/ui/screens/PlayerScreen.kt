@@ -39,6 +39,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -725,15 +726,18 @@ fun PlayerScreen(
     var lastVerticalDragDelta by remember(track.id) { mutableFloatStateOf(0f) }
 
     // Pre-warm Related data in background without affecting Up Next queue
-    LaunchedEffect(track.id) {
+    LaunchedEffect(track.id, isVideoTrack) {
         viewModel.loadRelatedForTrack(track)
-        if (playerState.lyricLines.isEmpty()) {
+        if (isVideoTrack) {
+            showLyrics = false
+            showExpandedLyrics = false
+        } else if (playerState.lyricLines.isEmpty()) {
             viewModel.ensureLyricsLoaded(forceRetry = false)
         }
     }
 
-    LaunchedEffect(showLyrics, showExpandedLyrics) {
-        if ((showLyrics || showExpandedLyrics) && playerState.lyricLines.isEmpty()) {
+    LaunchedEffect(showLyrics, showExpandedLyrics, isVideoTrack) {
+        if (!isVideoTrack && (showLyrics || showExpandedLyrics) && playerState.lyricLines.isEmpty()) {
             viewModel.ensureLyricsLoaded(forceRetry = true)
         }
     }
@@ -1040,7 +1044,7 @@ fun PlayerScreen(
         // ────────────────────────────────────────────────────────────
         // Middle Area: Lyrics OR 100%-Width Video Player OR Album Artwork (with App Logo Fallback)
         // ────────────────────────────────────────────────────────────
-        if (showLyrics) {
+        if (showLyrics && !isVideoTrack) {
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1110,7 +1114,16 @@ fun PlayerScreen(
                     }
                 }
 
-                // Sync offset controls moved exclusively to Full-Screen Lyrics mode
+                // Compact Lyrics Syncer controls (-0.5s / offset reset / +0.5s)
+                if (playerState.lyricLines.isNotEmpty()) {
+                    LyricsSyncControlBar(
+                        lyricOffsetMs = playerState.lyricOffsetMs,
+                        onAdjustOffset = { delta -> viewModel.adjustLyricOffset(delta) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                    )
+                }
 
                 if (playerState.lyricLines.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1239,16 +1252,21 @@ fun PlayerScreen(
             ) {
                 var artworkAspectRatio by remember(track.id, track.artUrl) { mutableStateOf<Float?>(null) }
                 val scale by animateFloatAsState(
-                    targetValue = if (playerState.isPlaying) 1f else 0.92f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessLow
-                    ),
+                    targetValue = if (playerState.isPlaying) 1f else 0.94f,
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                     label = "artwork_scale"
                 )
 
-                val artworkElevation = if (playerState.isPlaying) 20.dp else 8.dp
-                val artworkCorner = if (playerState.isPlaying) 20.dp else 24.dp
+                val artworkElevation by animateDpAsState(
+                    targetValue = if (playerState.isPlaying) 18.dp else 8.dp,
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                    label = "artwork_elevation"
+                )
+                val artworkCorner by animateDpAsState(
+                    targetValue = if (playerState.isPlaying) 20.dp else 22.dp,
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                    label = "artwork_corner"
+                )
                 val resolvedRatio = artworkAspectRatio?.coerceIn(0.5f, 2.4f) ?: 1f
                 val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 1f
                 val matchHeightFirst = containerRatio > resolvedRatio
@@ -1269,7 +1287,10 @@ fun PlayerScreen(
 
                 Surface(
                     modifier = aspectModifier
-                        .scale(scale)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
                         .shadow(
                             elevation = artworkElevation,
                             shape = RoundedCornerShape(artworkCorner),
@@ -1523,15 +1544,17 @@ fun PlayerScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(
-                onClick = { showLyrics = !showLyrics },
-                modifier = Modifier.testTag("player_inline_lyrics_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Subtitles,
-                    contentDescription = "Lyrics",
-                    tint = if (showLyrics || showExpandedLyrics) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (!isVideoTrack) {
+                IconButton(
+                    onClick = { showLyrics = !showLyrics },
+                    modifier = Modifier.testTag("player_inline_lyrics_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Subtitles,
+                        contentDescription = "Lyrics",
+                        tint = if (showLyrics || showExpandedLyrics) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             IconButton(
                 onClick = {
@@ -1797,7 +1820,7 @@ fun PlayerScreen(
         )
     }
 
-    if (showExpandedLyrics) {
+    if (showExpandedLyrics && !isVideoTrack) {
         ExpandedLyricsModal(
             viewModel = viewModel,
             playerState = playerState,
@@ -2554,10 +2577,13 @@ fun SeitharolRawVideoSurface(
     }
 
     var attachedInlineView by remember { mutableStateOf<TextureView?>(null) }
+    val isFullscreen by viewModel.isFullscreenVideo.collectAsState()
 
-    LaunchedEffect(track?.id, attachedInlineView) {
-        attachedInlineView?.let { tv ->
-            viewModel.attachVideoTextureView(tv)
+    LaunchedEffect(track?.id, attachedInlineView, isFullscreen) {
+        if (!isFullscreen) {
+            attachedInlineView?.let { tv ->
+                viewModel.attachVideoTextureView(tv, forceRebind = true)
+            }
         }
     }
 
@@ -2920,10 +2946,10 @@ fun SeitharolFullscreenVideoModal(
     val videoRatio = playerState.videoAspectRatio.takeIf { !it.isNaN() && !it.isInfinite() && it in 0.25f..4.0f } ?: (16f / 9f)
     val isPortraitVideo = videoRatio < 1.0f
 
-    // Attach TextureView once when track or view changes
-    LaunchedEffect(track.id, attachedFullscreenView) {
+    // Only re-ensure TextureView binding when track changes (avoid tearing down surface mid-rotation)
+    LaunchedEffect(track.id) {
         attachedFullscreenView?.let { tv ->
-            viewModel.attachVideoTextureView(tv)
+            viewModel.attachVideoTextureView(tv, forceRebind = false)
         }
     }
 
@@ -2954,7 +2980,6 @@ fun SeitharolFullscreenVideoModal(
             controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         onDispose {
-            viewModel.detachVideoTextureView(attachedFullscreenView)
             val isTabletDevice = (activity?.resources?.configuration?.smallestScreenWidthDp ?: 0) >= 600
             activity?.requestedOrientation = if (isTabletDevice) {
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2962,6 +2987,12 @@ fun SeitharolFullscreenVideoModal(
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
             insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.detachVideoTextureView(attachedFullscreenView)
         }
     }
 
@@ -3091,13 +3122,16 @@ fun SeitharolFullscreenVideoModal(
                         .aspectRatio(videoRatio, matchHeightConstraintsFirst = false)
                 }
 
-                // Subtle cinematic scale-back of video frame as the Related Videos sheet glides up
-                val videoShelfScale = 1f - (0.045f * drawerProgress.value)
+                // Subtle cinematic scale-back + blur of video frame as the Related Videos slide-up glides up
+                val videoShelfScale = 1f - (0.04f * drawerProgress.value)
+                val videoBlurDp = (14f * drawerProgress.value).dp
                 Box(
-                    modifier = exactFullscreenAspectModifier.graphicsLayer {
-                        scaleX = videoShelfScale
-                        scaleY = videoShelfScale
-                    },
+                    modifier = exactFullscreenAspectModifier
+                        .then(if (drawerProgress.value > 0.02f) Modifier.blur(videoBlurDp) else Modifier)
+                        .graphicsLayer {
+                            scaleX = videoShelfScale
+                            scaleY = videoShelfScale
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     AndroidView(
@@ -3612,15 +3646,22 @@ fun SeitharolFullscreenVideoModal(
                     }
                 }
 
-                // YouTube-Grade Smooth Finger-Tracked Related Videos Drawer with Darkened Background
+                // YouTube-Style Containerless Fullscreen Slide-Up over Darkened Blurry RGB Scrim
                 if (drawerProgress.value > 0.005f) {
-                    // Darkened background behind the drawer (YouTube style)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(28f)
                             .graphicsLayer { alpha = (drawerProgress.value * 1.35f).coerceIn(0f, 1f) }
-                            .background(Color.Black.copy(alpha = 0.70f))
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0x88000000),
+                                        Color(0xB8000000),
+                                        Color(0xD9000000)
+                                    )
+                                )
+                            )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -3629,11 +3670,7 @@ fun SeitharolFullscreenVideoModal(
                             }
                     )
 
-                    Surface(
-                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                        color = Color(0xF5101216),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                        shadowElevation = 24.dp,
+                    Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -3736,6 +3773,24 @@ fun SeitharolFullscreenVideoModal(
                                 ).distinct()
                             }
 
+                            val filteredDrawerSuggestions = remember(relatedSuggestions, selectedDrawerTag, track.artist) {
+                                when {
+                                    selectedDrawerTag == "All" -> relatedSuggestions
+                                    selectedDrawerTag.startsWith("From ") && track.artist.isNotBlank() -> {
+                                        val primary = track.artist.split(",", "&").first().trim()
+                                        relatedSuggestions.filter {
+                                            it.artist.contains(primary, ignoreCase = true)
+                                        }.ifEmpty { relatedSuggestions }
+                                    }
+                                    selectedDrawerTag == "Movies & Series" -> {
+                                        relatedSuggestions.filter {
+                                            com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+                                        }.ifEmpty { relatedSuggestions }
+                                    }
+                                    else -> relatedSuggestions
+                                }
+                            }
+
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 18.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3748,11 +3803,12 @@ fun SeitharolFullscreenVideoModal(
                                     Surface(
                                         onClick = { selectedDrawerTag = tag },
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.12f)
+                                        color = if (isSelected) Color(0xFFF5F5F5) else Color(0x33FFFFFF),
+                                        contentColor = if (isSelected) Color(0xFF0F0F0F) else Color.White
                                     ) {
                                         Text(
                                             text = tag,
-                                            color = if (isSelected) Color.Black else Color.White,
+                                            color = if (isSelected) Color(0xFF0F0F0F) else Color.White,
                                             fontSize = 12.sp,
                                             fontFamily = OutfitFontFamily,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
@@ -3762,7 +3818,7 @@ fun SeitharolFullscreenVideoModal(
                                 }
                             }
 
-                            if (relatedSuggestions.isEmpty()) {
+                            if (filteredDrawerSuggestions.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -3791,7 +3847,7 @@ fun SeitharolFullscreenVideoModal(
                                     contentPadding = PaddingValues(horizontal = 18.dp),
                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    items(relatedSuggestions, key = { "fs_sug_${it.id}" }) { sugTrack ->
+                                    items(filteredDrawerSuggestions, key = { "fs_sug_${it.id}" }) { sugTrack ->
                                         Column(
                                             modifier = Modifier
                                                 .width(235.dp)
@@ -3841,28 +3897,11 @@ fun SeitharolFullscreenVideoModal(
                                                 }
                                             }
                                             Spacer(modifier = Modifier.height(8.dp))
-                                            // Channel icon + 2-line title & metadata (YouTube layout)
+                                            // Clean 2-line title & metadata without TV icon
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 verticalAlignment = Alignment.Top
                                             ) {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = Color.White.copy(alpha = 0.15f),
-                                                    modifier = Modifier
-                                                        .size(28.dp)
-                                                        .padding(top = 2.dp)
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Tv,
-                                                            contentDescription = null,
-                                                            tint = Color.White.copy(alpha = 0.85f),
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.width(8.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         text = sugTrack.title,
@@ -4074,6 +4113,16 @@ fun ExpandedLyricsModal(
                 }
 
 
+
+                if (playerState.lyricLines.isNotEmpty()) {
+                    LyricsSyncControlBar(
+                        lyricOffsetMs = playerState.lyricOffsetMs,
+                        onAdjustOffset = { delta -> viewModel.adjustLyricOffset(delta) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 4.dp)
+                    )
+                }
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -4857,15 +4906,6 @@ fun PlayerRelatedModalSheet(
                                                                         }
                                                                     )
                                                                     DropdownMenuItem(
-                                                                        text = { Text("Start Radio Mix", color = MaterialTheme.colorScheme.onSurface) },
-                                                                        leadingIcon = { Icon(Icons.Default.Radio, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                                                        onClick = {
-                                                                            showItemMenu = false
-                                                                            viewModel.startRadioMix(relTrack)
-                                                                            onDismiss()
-                                                                        }
-                                                                    )
-                                                                    DropdownMenuItem(
                                                                         text = { Text("Add to Playlist", color = MaterialTheme.colorScheme.onSurface) },
                                                                         leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                                                         onClick = {
@@ -5368,6 +5408,78 @@ fun PlayerRelatedModalSheet(
  *   line emphasis purely via GPU-accelerated graphicsLayer (scaleX, scaleY, alpha).
  */
 @Composable
+@Composable
+private fun LyricsSyncControlBar(
+    lyricOffsetMs: Long,
+    onAdjustOffset: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val offsetSec = lyricOffsetMs / 1000.0
+    val offsetLabel = if (lyricOffsetMs == 0L) "Sync 0.0s"
+    else String.format(java.util.Locale.US, "%+.1fs", offsetSec)
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onAdjustOffset(-500L) }
+        ) {
+            Text(
+                text = "-0.5s",
+                fontFamily = OutfitFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (lyricOffsetMs != 0L) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f)
+            },
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { if (lyricOffsetMs != 0L) onAdjustOffset(-lyricOffsetMs) }
+        ) {
+            Text(
+                text = offsetLabel,
+                fontFamily = OutfitFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = if (lyricOffsetMs != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onAdjustOffset(500L) }
+        ) {
+            Text(
+                text = "+0.5s",
+                fontFamily = OutfitFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
 private fun SmoothSyncedLyricsList(
     lyricLines: List<com.example.data.model.LyricsLine>,
     activeLyricIndex: Int,

@@ -38,6 +38,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.seitharol.data.preferences.AppSettingsManager
+import com.seitharol.util.ThumbnailTargetSize
+import com.seitharol.util.ThumbnailUrlOptimizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -225,9 +228,14 @@ fun UniversalMediaThumbnail(
     isVideo: Boolean = false,
     contentDescription: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
+    targetSize: ThumbnailTargetSize = ThumbnailTargetSize.LIST_THUMB,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val thumbnailSettings by remember { AppSettingsManager.getInstance(context) }.state.collectAsState()
+    val optimizedArtUrl = remember(artUrl, thumbnailSettings.thumbnailQuality, targetSize) {
+        ThumbnailUrlOptimizer.optimize(artUrl, thumbnailSettings.thumbnailQuality, targetSize, context)
+    }
     val appLogoPainter = painterResource(id = R.drawable.ic_splash_logo)
     val videoCandidateSource = remember(artUrl, localPath, isVideo) {
         when {
@@ -260,7 +268,7 @@ fun UniversalMediaThumbnail(
         }
         artUrl.isNotBlank() && !LocalVideoFrameCache.isLocalVideoSource(artUrl) -> {
             AsyncImage(
-                model = artUrl,
+                model = optimizedArtUrl,
                 contentDescription = contentDescription,
                 placeholder = appLogoPainter,
                 error = appLogoPainter,

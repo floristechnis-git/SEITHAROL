@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -168,6 +169,29 @@ object VidLinkRawMovieStreamer {
         previewCache.clear()
     }
 
+    /** Lightweight memory trim for 2GB RAM phones: clears large preview & language caches while keeping active stream headers. */
+    fun trimCaches() {
+        if (previewCache.size > 16) previewCache.clear()
+        if (candidateListCache.size > 12) candidateListCache.clear()
+        if (audioLanguagesByPlaylistUrl.size > 24) audioLanguagesByPlaylistUrl.clear()
+        if (streamCache.size > 16) streamCache.clear()
+    }
+
+    /** Fetches curated trending movie & TV series suggestions for empty Movies search and movie recommendations. */
+    suspend fun fetchTrendingMovieSuggestions(limit: Int = 14): List<Track> = withContext(Dispatchers.IO) {
+        val queries = listOf("Inception", "Interstellar", "Breaking Bad", "Stranger Things")
+        val merged = coroutineScope {
+            queries.map { q ->
+                async(Dispatchers.IO) {
+                    withTimeoutOrNull(4_000L) {
+                        runCatching { searchMoviesAndSeries(q, limit = 5) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+            }.awaitAll().flatten()
+        }
+        merged.distinctBy { it.id }.take(limit)
+    }
+
     fun markStreamFailed(trackId: String, failedUrl: String?) {
         streamCache.keys.forEach { key ->
             if (key == trackId || key.startsWith("$trackId#")) streamCache.remove(key)
@@ -204,9 +228,6 @@ object VidLinkRawMovieStreamer {
             map["Origin"] = stream.origin
         }
         streamHeadersByUrl[stream.streamUrl] = map
-        stream.fallbackUrl?.takeIf { it.isNotBlank() }?.let { fb ->
-            streamHeadersByUrl[fb] = map
-        }
     }
 
     private fun shouldStripReferer(urlOrHost: String): Boolean {
@@ -244,9 +265,11 @@ object VidLinkRawMovieStreamer {
 
     fun isMovieTrack(track: Track?): Boolean {
         if (track == null) return false
-        return track.id.startsWith(MOVIE_ID_PREFIX) ||
+        return track.id.startsWith(MOVIE_ID_PREFIX, ignoreCase = true) ||
             track.genre.equals("Raw Movie", ignoreCase = true) ||
-            track.genre.equals("Raw Series", ignoreCase = true)
+            track.genre.equals("Raw Series", ignoreCase = true) ||
+            track.album.equals("Raw Movie", ignoreCase = true) ||
+            track.album.equals("Raw Series", ignoreCase = true)
     }
 
     fun isSeriesTrack(track: Track?): Boolean {
@@ -644,19 +667,33 @@ object VidLinkRawMovieStreamer {
                 }
             }
 
-            var candidates = loadMovieCandidates(track)
+            var candidates = loadMovieCandidates(track, forceRefresh = forceRefresh)
             if (!requestedLanguage.isNullOrBlank()) {
                 // Episodes can have different HLS renditions, so inspect each episode on demand.
                 candidates = enrichAudioLanguageMetadata(candidates)
-                candidateListCache[track.id] = now to candidates
+                if (candidates.isNotEmpty()) candidateListCache[track.id] = now to candidates
             }
             val remaining = candidates.filter { candidate ->
                 candidate.streamUrl !in failedSet &&
                     (requestedLanguage == null || candidate.supportsAudioLanguage(requestedLanguage))
             }
-            val chosen = pickByHeight(remaining, maxHeight) ?: return@withContext null
-            val fallback = remaining.firstOrNull { it.streamUrl != chosen.streamUrl }?.streamUrl
-            val finalStream = chosen.copy(fallbackUrl = fallback)
+            if (remaining.isEmpty()) return@withContext null
+
+            // Preserve the user's quality choice and probe only it plus one alternative. Waiting
+            // for every provider URL made cold playback slower without guaranteeing reachability.
+            val preferred = pickByHeight(remaining, maxHeight) ?: return@withContext null
+            val alternative = remaining.firstOrNull { it.streamUrl != preferred.streamUrl }
+            val probeTargets = listOfNotNull(preferred, alternative)
+            val verified = coroutineScope {
+                probeTargets.map { candidate ->
+                    async(Dispatchers.IO) { probeAndNormalizeCandidate(candidate) }
+                }.awaitAll().filterNotNull()
+            }
+            val chosen = verified.firstOrNull { it.streamUrl == preferred.streamUrl }
+                ?: verified.firstOrNull()
+                // A timeout is not proof that a stream is dead; let ExoPlayer make the final attempt.
+                ?: preferred
+            val finalStream = chosen
             Log.i(
                 TAG,
                 "Resolved ${remaining.size} candidates for '${track.title}'; " +
@@ -669,8 +706,16 @@ object VidLinkRawMovieStreamer {
 
     /** Returns only languages explicitly reported by providers or advertised in HLS audio renditions. */
     suspend fun fetchAvailableAudioLanguages(track: Track): List<MovieAudioLanguage> = withContext(Dispatchers.IO) {
-        val candidates = enrichAudioLanguageMetadata(loadMovieCandidates(track))
-        candidateListCache[track.id] = System.currentTimeMillis() to candidates
+        val rawCandidates = withTimeoutOrNull(5_000L) {
+            loadMovieCandidates(track)
+        }.orEmpty()
+        if (rawCandidates.isEmpty()) return@withContext emptyList()
+        val candidates = withTimeoutOrNull(3_200L) {
+            enrichAudioLanguageMetadata(rawCandidates.take(8))
+        } ?: rawCandidates
+        if (candidates.isNotEmpty()) {
+            candidateListCache[track.id] = System.currentTimeMillis() to candidates
+        }
         candidates.flatMap { candidate ->
             buildList {
                 candidate.audioLanguage?.let(::add)
@@ -679,12 +724,14 @@ object VidLinkRawMovieStreamer {
         }.distinctBy { it.code }.sortedBy { it.label }
     }
 
-    private suspend fun loadMovieCandidates(track: Track): List<RawMovieStream> {
+    private suspend fun loadMovieCandidates(track: Track, forceRefresh: Boolean = false): List<RawMovieStream> {
         val now = System.currentTimeMillis()
         val failedSet = failedUrlsByTrackId[track.id].orEmpty()
-        candidateListCache[track.id]?.let { (ts, list) ->
-            if (now - ts < STREAM_CACHE_TTL_MS) {
-                return list.filter { it.streamUrl !in failedSet }
+        if (!forceRefresh) {
+            candidateListCache[track.id]?.let { (ts, list) ->
+                if (now - ts < STREAM_CACHE_TTL_MS) {
+                    return list.filter { it.streamUrl !in failedSet }
+                }
             }
         }
 
@@ -696,22 +743,30 @@ object VidLinkRawMovieStreamer {
         val allCandidates: List<RawMovieStream> = coroutineScope {
             val vidlinkJob = async(Dispatchers.IO) {
                 if (tmdbId != null) {
-                    runCatching { extractVidlinkCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    withTimeoutOrNull(4_200L) {
+                        runCatching { extractVidlinkCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 } else emptyList()
             }
             val videasyJob = async(Dispatchers.IO) {
                 if (tmdbId != null) {
-                    runCatching { extractVideasyCandidates(tmdbId, parsed.imdbId, parsed) }.getOrDefault(emptyList())
+                    withTimeoutOrNull(4_500L) {
+                        runCatching { extractVideasyCandidates(tmdbId, parsed.imdbId, parsed, track.title) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 } else emptyList()
             }
             val vidzeeJob = async(Dispatchers.IO) {
                 if (tmdbId != null) {
-                    runCatching { extractVidzeeCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    withTimeoutOrNull(4_200L) {
+                        runCatching { extractVidzeeCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 } else emptyList()
             }
             val vidsrcJob = async(Dispatchers.IO) {
                 if (parsed.imdbId.startsWith("tt")) {
-                    runCatching { extractVidSrcAddonCandidates(parsed.imdbId, parsed) }.getOrDefault(emptyList())
+                    withTimeoutOrNull(4_200L) {
+                        runCatching { extractVidSrcAddonCandidates(parsed.imdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 } else emptyList()
             }
             (vidlinkJob.await() + videasyJob.await() + vidzeeJob.await() + vidsrcJob.await())
@@ -721,7 +776,8 @@ object VidLinkRawMovieStreamer {
             .filter { it.streamUrl.startsWith("http") && (!it.isHls || hlsAllowed) && it.streamUrl !in failedSet }
             .distinctBy { "${it.streamUrl}|${it.audioLanguage?.code.orEmpty()}" }
             .sortedBy { it.qualityScore }
-        candidateListCache[track.id] = now to sorted
+        // Empty provider responses are often transient and must be retried on the next attempt.
+        if (sorted.isNotEmpty()) candidateListCache[track.id] = now to sorted
         return sorted
     }
 
@@ -730,7 +786,8 @@ object VidLinkRawMovieStreamer {
     ): List<RawMovieStream> = coroutineScope {
         val enriched = candidates.map { candidate ->
             async(Dispatchers.IO) {
-                if (!candidate.isHls || candidate.availableAudioLanguages.isNotEmpty()) {
+                val mayContainHls = candidate.isHls || !candidate.streamUrl.contains(".mp4", ignoreCase = true)
+                if (!mayContainHls || candidate.availableAudioLanguages.isNotEmpty()) {
                     return@async candidate
                 }
                 val cachedLanguages = audioLanguagesByPlaylistUrl[candidate.streamUrl]
@@ -748,7 +805,8 @@ object VidLinkRawMovieStreamer {
                 }
                 val playlist = httpGet(candidate.streamUrl, timeoutMs = 3500, extraHeaders = headers)
                 val languages = playlist?.let(::parseHlsAudioLanguages).orEmpty()
-                audioLanguagesByPlaylistUrl[candidate.streamUrl] = languages
+                // Cache only a successfully fetched playlist; timeouts and HTTP errors stay retryable.
+                if (playlist != null) audioLanguagesByPlaylistUrl[candidate.streamUrl] = languages
                 if (languages.isEmpty()) candidate else candidate.copy(availableAudioLanguages = languages)
             }
         }.awaitAll()
@@ -811,6 +869,18 @@ object VidLinkRawMovieStreamer {
         return MovieAudioLanguage(canonicalCode, label)
     }
 
+    /** Free-form labels such as "HD" or "Dub" are not explicit language declarations. */
+    private fun normalizeKnownAudioLanguage(rawValue: String?): MovieAudioLanguage? {
+        val cleaned = rawValue?.trim()?.lowercase(Locale.ROOT)?.replace('_', '-').orEmpty()
+        if (cleaned.isBlank()) return null
+        val code = audioLanguageAliases[cleaned]
+            ?: audioLanguageAliases[cleaned.substringBefore('-')]
+            ?: audioLanguageNames.entries.firstOrNull { (_, name) ->
+                Regex("\\b${Regex.escape(name.lowercase(Locale.ROOT))}\\b").containsMatchIn(cleaned)
+            }?.key
+        return code?.let(::normalizeAudioLanguage)
+    }
+
     fun audioLanguageLabel(code: String): String = normalizeAudioLanguage(code)?.label ?: code
 
     internal fun parseHlsAudioLanguages(playlist: String): List<MovieAudioLanguage> {
@@ -825,7 +895,8 @@ object VidLinkRawMovieStreamer {
                         match.groupValues[1] to match.groupValues[2].removeSurrounding("\"")
                     }
                 if (!attributes["TYPE"].equals("AUDIO", ignoreCase = true)) return@mapNotNull null
-                normalizeAudioLanguage(attributes["LANGUAGE"] ?: attributes["NAME"])
+                normalizeAudioLanguage(attributes["LANGUAGE"])
+                    ?: normalizeKnownAudioLanguage(attributes["NAME"])
             }
             .distinctBy { it.code }
             .toList()
@@ -897,7 +968,7 @@ object VidLinkRawMovieStreamer {
             }
             normalizeAudioLanguage(raw)?.let { return it }
         }
-        return normalizeAudioLanguage(fallbackText)
+        return normalizeKnownAudioLanguage(fallbackText)
     }
 
     /**
@@ -907,13 +978,15 @@ object VidLinkRawMovieStreamer {
     private suspend fun extractVideasyCandidates(
         tmdbId: String,
         imdbId: String,
-        parsed: ParsedTrackMeta
+        parsed: ParsedTrackMeta,
+        title: String = ""
     ): List<RawMovieStream> = coroutineScope {
-        val servers = listOf("miami", "boise", "vegas", "austin", "delhi", "mumbai", "tokyo", "seoul")
+        val servers = listOf("miami", "delhi", "mumbai", "vegas", "austin", "tokyo")
         val mediaType = if (parsed.isSeries) "tv" else "movie"
-        val encTitle = URLEncoder.encode("", "UTF-8")
+        val encTitle = URLEncoder.encode(title.substringBefore(" • ").trim(), "UTF-8")
         val jobs = servers.map { server ->
             async(Dispatchers.IO) {
+                withTimeoutOrNull(3_600L) {
                 runCatching {
                     val url = buildString {
                         append("https://api.wecollege.net/$server/sources?")
@@ -924,7 +997,7 @@ object VidLinkRawMovieStreamer {
                         append("&tmdbId=${URLEncoder.encode(tmdbId, "UTF-8")}")
                         append("&imdbId=${URLEncoder.encode(imdbId, "UTF-8")}")
                     }
-                    val body = httpGet(url, timeoutMs = 7000) ?: return@runCatching emptyList<RawMovieStream>()
+                    val body = httpGet(url, timeoutMs = 3500) ?: return@runCatching emptyList<RawMovieStream>()
                     // Decode response via enc-dec.app
                     val decoded = httpPost(
                         url = "https://enc-dec.app/api/dec-videasy",
@@ -969,6 +1042,7 @@ object VidLinkRawMovieStreamer {
                     }
                     out
                 }.getOrDefault(emptyList())
+                }.orEmpty()
             }
         }
         jobs.awaitAll().flatten()

@@ -442,75 +442,10 @@ object ManipurCalendarNotificationEngine {
             }
         }
 
-        // 2. Always scan past 90 days (lightweight <0.5ms loop) to backfill any missed past events
-        // and update any previously-stored event whose date has now passed so it NEVER stays "Today"!
-        val pastCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 9)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val alreadyInitializedPast = prefs.getBoolean("calendar_past_scanned_v3", false)
-        for (daysAgo in 1..90) {
-            pastCal.add(Calendar.DAY_OF_YEAR, -1)
-            val y = pastCal.get(Calendar.YEAR)
-            val m = pastCal.get(Calendar.MONTH) + 1
-            val d = pastCal.get(Calendar.DAY_OF_MONTH)
-            val isYest = (daysAgo == 1)
-            val pastEv = getEventForDate(
-                year = y,
-                month = m,
-                day = d,
-                isToday = false,
-                eventTimestampMs = pastCal.timeInMillis,
-                context = context,
-                isYesterday = isYest
-            )
-            if (pastEv != null) {
-                val existing = storedMap[pastEv.id]
-                if (existing == null) {
-                    // Past historical festivals are never marked unread so they don't badge the app
-                    storedMap[pastEv.id] = pastEv.copy(isUnread = false)
-                } else {
-                    // Demote any previously stored "Today • ..." event to its accurate past/yesterday label!
-                    storedMap[pastEv.id] = existing.copy(
-                        isToday = false,
-                        dateLabel = pastEv.dateLabel,
-                        timestampMs = pastCal.timeInMillis
-                    )
-                }
-            }
-        }
-        if (!alreadyInitializedPast) {
-            prefs.edit().putBoolean("calendar_past_scanned_v3", true).apply()
-        }
+        // Only today's event is retained. Older installs may contain a 90-day backfill;
+        // those records and their stale status-bar alerts are removed below.
 
-        // 3. Ensure initial app release notice uses its true date (never falsely claiming "Today")
-        val dailyReleaseId = "seitharol_release_notice_$todayYear"
-        val releaseCreatedDateKey = "release_notice_date_str_$todayYear"
-        val releaseCreatedTsKey = "release_notice_ts_$todayYear"
-        if (!storedMap.containsKey(dailyReleaseId)) {
-            val savedDateStr = prefs.getString(releaseCreatedDateKey, null) ?: todayDateStr
-            val savedTs = prefs.getLong(releaseCreatedTsKey, 0L).takeIf { it > 0L } ?: (nowCal.timeInMillis - 7L * 86_400_000L)
-            prefs.edit()
-                .putString(releaseCreatedDateKey, savedDateStr)
-                .putLong(releaseCreatedTsKey, savedTs)
-                .apply()
-            val releaseNotice = CalendarEventNotification(
-                id = dailyReleaseId,
-                title = "New Manipuri & Regional Releases",
-                body = "Fresh studio tracks from your favorite artists are ready to stream and save offline.",
-                dateLabel = savedDateStr,
-                iconName = "MUSIC",
-                icon = Icons.Outlined.MusicNote,
-                isToday = false,
-                timestampMs = savedTs,
-                isUnread = false
-            )
-            storedMap[dailyReleaseId] = releaseNotice
-        }
-
-        // 4. Sanitize ALL stored notifications so NO notification with a date other than todayEvent ever shows "Today"
+        // 2. Sanitize today's notification label
         val sanitizedKeys = storedMap.keys.toList()
         for (key in sanitizedKeys) {
             val ev = storedMap[key] ?: continue
@@ -554,9 +489,17 @@ object ManipurCalendarNotificationEngine {
             }
         }
 
-        val sortedPastList = storedMap.values
-            .sortedByDescending { it.timestampMs }
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        storedMap.keys.filter { it != todayEvent?.id }.forEach { staleId ->
+            runCatching { notificationManager?.cancel(staleId.hashCode()) }
+        }
+        if (todayEvent?.id?.startsWith("bday_") != true) {
+            runCatching {
+                notificationManager?.cancel(com.example.notification.BirthdayNotificationScheduler.BIRTHDAY_ALARM_REQUEST_CODE)
+            }
+        }
 
+        val sortedPastList = listOfNotNull(todayEvent?.let { storedMap[it.id] ?: it })
         saveStoredNotifications(prefs, sortedPastList)
 
         val unreadItems = sortedPastList.filter { it.isUnread }
@@ -773,14 +716,14 @@ fun NotificationsModal(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Notifications & Past Alerts",
+                        text = "Notifications",
                         fontFamily = SyneFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 20.sp,
                         color = SeitharolDark
                     )
                     Text(
-                        text = "Showing today's and past notifications only",
+                        text = "Today's notifications",
                         fontFamily = OutfitFontFamily,
                         fontSize = 12.sp,
                         color = SeitharolTextSecondary

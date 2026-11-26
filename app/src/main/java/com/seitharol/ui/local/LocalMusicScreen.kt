@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -403,11 +404,16 @@ fun LocalMusicScreen(
                 val isLiked = mappedId in likedTrackIds
                 val durFormatted = formatLocalDuration(track.durationSeconds)
 
+                var showLocalMenu by remember { mutableStateOf(false) }
+                val folderSuffix = track.albumName?.takeIf {
+                    it.isNotBlank() && !it.equals("MP4 Video", true)
+                }?.let { " • $it" }.orEmpty()
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .then(if (isVideoItem) Modifier.fillMaxWidth(0.98f) else Modifier.fillMaxWidth())
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
                             if (onPlayLocalQueue != null) {
@@ -417,69 +423,177 @@ fun LocalMusicScreen(
                             }
                         }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Video items get a 16:9 widescreen thumbnail box with real extracted frame, top-left LOCAL MP4 preface badge,
-                        // center Play icon, and bottom-right duration pill!
-                        Box(
-                            modifier = if (isVideoItem) {
-                                Modifier
-                                    .width(114.dp)
-                                    .height(64.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            } else {
-                                Modifier
-                                    .size(50.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            },
-                            contentAlignment = Alignment.Center
+                    if (isVideoItem) {
+                        // Stacked 16:9 Video Frame for local MP4s with full-width 2-line title and Like + 3-dot below second line
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
                         ) {
-                            UniversalMediaThumbnail(
-                                artUrl = track.thumbnailUrl,
-                                localPath = track.videoId,
-                                isVideo = isVideoItem,
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            if (isVideoItem) {
-                                // Center Play Overlay (no MP4 VIDEO tag on thumbnail)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                UniversalMediaThumbnail(
+                                    artUrl = track.thumbnailUrl,
+                                    localPath = track.videoId,
+                                    isVideo = true,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                                 Surface(
-                                    shape = RoundedCornerShape(7.dp),
+                                    shape = CircleShape,
                                     color = Color.Black.copy(alpha = 0.52f),
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(42.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Default.PlayArrow,
                                             contentDescription = "Play Video",
                                             tint = Color.White,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
-                                // Bottom-Right Duration Pill
                                 Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = Color.Black.copy(alpha = 0.78f),
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = Color.Black.copy(alpha = 0.80f),
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .padding(4.dp)
+                                        .padding(8.dp)
                                 ) {
                                     Text(
                                         text = durFormatted,
                                         color = Color.White,
-                                        fontSize = 9.5.sp,
+                                        fontSize = 10.sp,
                                         fontFamily = OutfitFontFamily,
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                     )
                                 }
                             }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${track.artist}$folderSuffix • $durFormatted",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    IconButton(
+                                        onClick = { onToggleLikeLocalTrack(track) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                            contentDescription = if (isLiked) "Unlike" else "Like",
+                                            tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Box {
+                                        IconButton(
+                                            onClick = { showLocalMenu = true },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MoreVert,
+                                                contentDescription = "More Options",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showLocalMenu,
+                                            onDismissRequest = { showLocalMenu = false },
+                                            modifier = Modifier
+                                                .widthIn(min = 240.dp, max = 295.dp)
+                                                .background(MaterialTheme.colorScheme.surface)
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Play Now", color = MaterialTheme.colorScheme.onSurface) },
+                                                leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary) },
+                                                onClick = {
+                                                    showLocalMenu = false
+                                                    if (onPlayLocalQueue != null) onPlayLocalQueue(orderedDisplayedTracks, index)
+                                                    else onPlayLocalTrack(track)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Play Next", color = MaterialTheme.colorScheme.onSurface) },
+                                                leadingIcon = { Icon(Icons.Default.PlaylistPlay, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                                onClick = { showLocalMenu = false; onPlayNextLocalTrack(track) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Add to Queue", color = MaterialTheme.colorScheme.onSurface) },
+                                                leadingIcon = { Icon(Icons.Default.QueueMusic, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                                onClick = { showLocalMenu = false; onAddLocalTrackToQueue(track) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (isLiked) "Remove from Liked Songs" else "Save to Liked Songs", color = MaterialTheme.colorScheme.onSurface) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                                        null,
+                                                        tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                },
+                                                onClick = { showLocalMenu = false; onToggleLikeLocalTrack(track) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Add to Playlist", color = MaterialTheme.colorScheme.onSurface) },
+                                                leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                                onClick = { showLocalMenu = false; trackPendingPlaylistAdd = track }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            UniversalMediaThumbnail(
+                                artUrl = track.thumbnailUrl,
+                                localPath = track.videoId,
+                                isVideo = false,
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
 
                         Spacer(modifier = Modifier.width(12.dp))
@@ -497,9 +611,6 @@ fun LocalMusicScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                val folderSuffix = track.albumName?.takeIf {
-                                    it.isNotBlank() && !it.equals("MP4 Video", true)
-                                }?.let { " • $it" }.orEmpty()
                                 Text(
                                     text = "${track.artist}$folderSuffix • $durFormatted",
                                     style = MaterialTheme.typography.bodySmall,
@@ -536,7 +647,6 @@ fun LocalMusicScreen(
                                 .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         )
 
-                        var showLocalMenu by remember { mutableStateOf(false) }
                         Box {
                             Surface(
                                 onClick = { showLocalMenu = true },
@@ -644,6 +754,7 @@ fun LocalMusicScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

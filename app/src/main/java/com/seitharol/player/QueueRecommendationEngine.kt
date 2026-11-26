@@ -49,7 +49,34 @@ object QueueRecommendationEngine {
             currentTrack.album.equals("Raw Movie", ignoreCase = true) ||
             currentTrack.album.equals("Raw Series", ignoreCase = true)
         ) {
-            return@withContext emptyList()
+            val movieQuery = currentTrack.title
+                .substringBefore(" • ")
+                .substringBefore(" (")
+                .trim()
+            val similarMovies = runCatching {
+                val searched = if (movieQuery.length >= 2) {
+                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.searchMoviesAndSeries(movieQuery, limit = limit)
+                } else emptyList()
+                val trending = if (searched.size < 4) {
+                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.fetchTrendingMovieSuggestions(limit = limit)
+                } else emptyList()
+                (searched + trending)
+                    .filter { it.id != currentTrack.id && !it.title.equals(currentTrack.title, ignoreCase = true) }
+                    .distinctBy { it.id }
+                    .take(limit)
+                    .map { m ->
+                        TrackMetadata(
+                            id = m.id,
+                            title = m.title,
+                            artist = m.artist,
+                            album = m.album,
+                            durationSeconds = (m.durationMs / 1000L).toInt(),
+                            thumbnailUrl = m.artUrl,
+                            source = "YOUTUBE_VIDEO"
+                        )
+                    }
+            }.getOrDefault(emptyList())
+            return@withContext similarMovies
         }
         val isLocalSingle = (
             idLower.startsWith("local_") ||
@@ -132,32 +159,38 @@ object QueueRecommendationEngine {
                     else -> currentTrack.title
                 }
 
-                // 1a. Real YouTube Watch-Next Related Videos for 11-char videoId
+                // 1a. Real YouTube Watch-Next Related Videos ALWAYS rank first (true YouTube-grade relevance)
                 val watchNextVideosDeferred = async {
                     val cleanVid = InnerTubeStreamExtractor.extractVideoId(currentTrack.id) ?: currentTrack.id.trim()
                     if (cleanVid.length == 11) {
-                        fetchYoutubeWatchNextRelatedVideos(cleanVid, limit = 12)
+                        fetchYoutubeWatchNextRelatedVideos(cleanVid, limit = limit + 6)
                     } else {
                         emptyList()
                     }
                 }
-                val job1 = async { InnerTubeStreamExtractor.searchAllYoutubeVideos(q1, limit = 10) }
-                val job2 = async { InnerTubeStreamExtractor.searchAllYoutubeVideos(q2, limit = 10) }
-                val job3 = async {
-                    if (!q3.equals(q1, ignoreCase = true) && !q3.equals(q2, ignoreCase = true)) {
-                        InnerTubeStreamExtractor.searchAllYoutubeVideos(q3, limit = 8)
+                val creatorVideosDeferred = async {
+                    if (primaryArtist.isNotBlank()) {
+                        InnerTubeStreamExtractor.searchAllYoutubeVideos(q2, limit = 8)
                     } else emptyList()
                 }
+                val watchNextVideos = watchNextVideosDeferred.await()
+                val secondaryBackfill = if (watchNextVideos.size < limit) {
+                    val creatorVids = creatorVideosDeferred.await()
+                    val extraVids = if (watchNextVideos.size + creatorVids.size < limit) {
+                        InnerTubeStreamExtractor.searchAllYoutubeVideos(q1, limit = 8)
+                    } else emptyList()
+                    creatorVids + extraVids
+                } else emptyList()
 
-                val combinedVideos = interleaveBatches(
-                    listOf(watchNextVideosDeferred.await(), job1.await(), job2.await(), job3.await())
-                )
+                // Strictly preserve Watch-Next ranking order first, then backfill with same-creator videos
+                val combinedVideos = watchNextVideos + secondaryBackfill
                 for (cand in combinedVideos) {
                     if (results.size >= limit) break
-                    // Strictly exclude Topic-channel audio-only tracks so only real videos are suggested
+                    // Strictly exclude Topic-channel audio-only tracks and ultra-short clips (<45s)
                     if (cand.videoType == "MUSIC_VIDEO_TYPE_ATV" ||
                         cand.artist.endsWith("- Topic", ignoreCase = true) ||
-                        cand.channelName.endsWith("- Topic", ignoreCase = true)
+                        cand.channelName.endsWith("- Topic", ignoreCase = true) ||
+                        (cand.durationSeconds in 1..44)
                     ) {
                         continue
                     }

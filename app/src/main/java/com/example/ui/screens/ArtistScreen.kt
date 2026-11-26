@@ -1487,14 +1487,6 @@ fun ArtistScreen(
                                                 }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Start Radio Mix", color = MaterialTheme.colorScheme.onSurface) },
-                                                leadingIcon = { Icon(Icons.Default.Radio, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                                onClick = {
-                                                    showMenu = false
-                                                    viewModel.startRadioMix(domainTrack)
-                                                }
-                                            )
-                                            DropdownMenuItem(
                                                 text = {
                                                     Text(
                                                         if (domainTrack.isLiked) "Remove from Liked Songs" else "Save to Liked Songs",

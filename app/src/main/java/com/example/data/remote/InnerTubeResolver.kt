@@ -13,15 +13,27 @@ import java.net.URL
 object InnerTubeResolver {
     private const val TAG = "InnerTubeResolver"
 
-    // Upgrades low-res YouTube & YTMusic thumbnails to high-res
-    fun upgradeThumbnailUrl(url: String?): String {
+    // Optimizes YouTube, YTMusic & Movie thumbnails according to the user's Thumbnail Quality setting
+    // while avoiding 4:3 letterboxed hqdefault.jpg black bars.
+    fun upgradeThumbnailUrl(
+        url: String?,
+        targetSize: com.seitharol.util.ThumbnailTargetSize = com.seitharol.util.ThumbnailTargetSize.CARD_MEDIUM
+    ): String {
         if (url.isNullOrBlank()) return ""
-        return url
-            .replace(Regex("=w\\d+-h\\d+[^&\\s]*"), "=w544-h544-l90-rj")
-            .replace(Regex("=s\\d+[^&\\s]*"), "=s544")
-            .replace("/default.jpg", "/hqdefault.jpg")
-            .replace("/mqdefault.jpg", "/hqdefault.jpg")
-            .replace("/sddefault.jpg", "/hqdefault.jpg")
+        val appCtx = runCatching { com.example.CascadeApplication.instance }.getOrNull()
+        val quality = runCatching {
+            val prefs = appCtx?.getSharedPreferences("seitharol_prefs", android.content.Context.MODE_PRIVATE)
+            val saved = prefs?.getString("thumbnail_quality", com.seitharol.data.preferences.ThumbnailQuality.MEDIUM.name)
+            com.seitharol.data.preferences.ThumbnailQuality.valueOf(
+                saved ?: com.seitharol.data.preferences.ThumbnailQuality.MEDIUM.name
+            )
+        }.getOrDefault(com.seitharol.data.preferences.ThumbnailQuality.MEDIUM)
+        return com.seitharol.util.ThumbnailUrlOptimizer.optimize(
+            rawUrl = url,
+            quality = quality,
+            targetSize = targetSize,
+            context = appCtx
+        )
     }
 
     /**

@@ -2,6 +2,7 @@ package com.seitharol.domain.discover
 
 import com.seitharol.data.provider.SpotifyMetadataProvider
 import com.seitharol.data.resolver.InnerTubeStreamExtractor
+import com.seitharol.data.resolver.VidLinkRawMovieStreamer
 import com.seitharol.domain.model.NormalizedTrack
 import com.seitharol.domain.model.TrackSource
 import kotlinx.coroutines.async
@@ -50,6 +51,13 @@ class DiscoverFeedSeeder(
         recentSearchQueries: List<String> = emptyList(),
         alreadySeenIds: Set<String> = emptySet()
     ): List<NormalizedTrack> = coroutineScope {
+        fun isMovie(track: NormalizedTrack): Boolean =
+            track.sourceId.startsWith(VidLinkRawMovieStreamer.MOVIE_ID_PREFIX, ignoreCase = true) ||
+                track.album.equals("Raw Movie", ignoreCase = true) ||
+                track.album.equals("Raw Series", ignoreCase = true)
+
+        val history = listeningHistory.filterNot(::isMovie)
+        val liked = likedTracks.filterNot(::isMovie)
         val artistWeights = LinkedHashMap<String, Int>()
         fun addWeight(rawArtist: String, weight: Int) {
             val clean = cleanPrimaryArtist(rawArtist)
@@ -58,10 +66,10 @@ class DiscoverFeedSeeder(
             artistWeights[key] = (artistWeights[key] ?: 0) + weight
         }
 
-        listeningHistory.forEach { track ->
+        history.forEach { track ->
             track.artists.forEach { addWeight(it, 10) }
         }
-        likedTracks.forEach { track ->
+        liked.forEach { track ->
             track.artists.forEach { addWeight(it, 12) }
         }
 
@@ -71,7 +79,7 @@ class DiscoverFeedSeeder(
             .take(6)
 
         // Pick diverse history + liked tracks (1 per distinct artist first) for RDAMVM Automix radio seeding
-        val combinedHistoryPool = (likedTracks + listeningHistory).distinctBy { it.sourceId }
+        val combinedHistoryPool = (liked + history).distinctBy { it.sourceId }
         val diverseSeedTracks = mutableListOf<NormalizedTrack>()
         val seenSeedArtists = HashSet<String>()
         for (tr in combinedHistoryPool) {
@@ -93,7 +101,7 @@ class DiscoverFeedSeeder(
         val validYtSeedIds = diverseSeedTracks
             .mapNotNull { InnerTubeStreamExtractor.extractVideoId(it.sourceId) }
             .distinct()
-            .take(5)
+            .take(3)
 
         // 1. YouTube Music RDAMVM Automix queues seeded directly from the user's listening history
         val automixDeferred = validYtSeedIds.map { seedVid ->
@@ -141,7 +149,7 @@ class DiscoverFeedSeeder(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
-            .take(10)
+            .take(6)
             .ifEmpty {
                 listOf(
                     "Manipuri latest official hit songs",
@@ -151,8 +159,8 @@ class DiscoverFeedSeeder(
                 )
             }
 
-        val likedIds = likedTracks.map { it.sourceId }.toSet()
-        val recentHistoryIds = listeningHistory.take(8).map { it.sourceId }.toSet()
+        val likedIds = liked.map { it.sourceId }.toSet()
+        val recentHistoryIds = history.take(8).map { it.sourceId }.toSet()
 
         val searchBatchesDeferred = seedQueries.map { query ->
             async {
@@ -215,6 +223,6 @@ class DiscoverFeedSeeder(
                 }
             }
         }
-        diverseOut
+        diverseOut.take(60)
     }
 }

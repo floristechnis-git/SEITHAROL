@@ -169,6 +169,12 @@ fun HomeScreen(
     val userSettings by appPreferences.settings.collectAsState()
     val recentSearches by appPreferences.recentSearches.collectAsState()
 
+    val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    LaunchedEffect(selectedMood) {
+        homeListState.scrollToItem(0)
+    }
+
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { ManipurCalendarNotificationEngine.checkAndDispatchDailyNotification(context) }
@@ -178,17 +184,25 @@ fun HomeScreen(
     // Deduplicate pools to ensure no duplicate songs appear; in Online Mode strictly exclude local-only files
     val deduplicatedAllTracks = remember(allTracks, downloadedTracks, isOfflineMode) {
         val basePool = if (isOfflineMode) {
-            downloadedTracks.filterNot { it.isLocalOnlyTrack }
+            downloadedTracks.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }
         } else {
-            allTracks.filterNot { it.isLocalOnlyTrack }
+            allTracks.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }
         }
         basePool.distinctBy { "${it.title.lowercase().trim()}|${it.artist.lowercase().trim()}" }
     }
     val deduplicatedTrendingHits = remember(trendingHits, downloadedTracks, isOfflineMode) {
         val basePool = if (isOfflineMode) {
-            downloadedTracks.filterNot { it.isLocalOnlyTrack }
+            downloadedTracks.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }
         } else {
-            trendingHits.filterNot { it.isLocalOnlyTrack }
+            trendingHits.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }
         }
         basePool.distinctBy { "${it.title.lowercase().trim()}|${it.artist.lowercase().trim()}" }
     }
@@ -287,7 +301,9 @@ fun HomeScreen(
         val basePool = if (!isAll && deduplicatedTrendingHits.isNotEmpty()) {
             deduplicatedTrendingHits
         } else if (personalizedTracks.isNotEmpty() || deduplicatedTrendingHits.isNotEmpty()) {
-            (personalizedTracks.filterNot { it.isLocalOnlyTrack } + deduplicatedTrendingHits)
+            (personalizedTracks.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            } + deduplicatedTrendingHits)
                 .distinctBy { "${it.title.lowercase().trim()}|${it.artist.lowercase().trim()}" }
         } else {
             deduplicatedAllTracks
@@ -307,7 +323,9 @@ fun HomeScreen(
         val pool = if (isOfflineMode) {
             downloadedTracks.filter { it.isVideoTrack && !it.isLocalOnlyTrack }
         } else {
-            musicVideos.filterNot { it.isLocalOnlyTrack }
+            musicVideos.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }
         }
         pool.distinctBy { it.id }.take(16)
     }
@@ -320,7 +338,9 @@ fun HomeScreen(
             freshReleases
                 .filterNot { it.isLocalOnlyTrack || it.id in quickDialIdSet }
                 .distinctBy { "${it.title.lowercase().trim()}|${it.artist.lowercase().trim()}" }
-                .ifEmpty { freshReleases.filterNot { it.isLocalOnlyTrack } }
+                .ifEmpty { freshReleases.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            } }
         } else if (deduplicatedTrendingHits.isNotEmpty()) {
             deduplicatedTrendingHits.filterNot { it.id in quickDialIdSet }.take(12)
         } else {
@@ -352,7 +372,9 @@ fun HomeScreen(
                     deduplicatedTrendingHits
                 }
                 seedPool
-                    .filterNot { it.isLocalOnlyTrack }
+                    .filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }
                     .distinctBy { it.artist.lowercase().trim() }
                     .take(6)
                     .map { track ->
@@ -439,19 +461,25 @@ fun HomeScreen(
         }
 
         val artistScores = mutableMapOf<String, Int>()
-        likedTracks.filterNot { it.isLocalOnlyTrack }.forEach { track ->
+        likedTracks.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }.forEach { track ->
             val a = track.artist.trim()
             if (isValidArtist(a)) {
                 artistScores[a] = (artistScores[a] ?: 0) + 3
             }
         }
-        activeHistory.filterNot { it.isLocalOnlyTrack }.forEach { track ->
+        activeHistory.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }.forEach { track ->
             val a = track.artist.trim()
             if (isValidArtist(a)) {
                 artistScores[a] = (artistScores[a] ?: 0) + 2
             }
         }
-        downloadedTracks.filterNot { it.isLocalOnlyTrack }.forEach { track ->
+        downloadedTracks.filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }.forEach { track ->
             val a = track.artist.trim()
             if (isValidArtist(a)) {
                 artistScores[a] = (artistScores[a] ?: 0) + 1
@@ -467,7 +495,9 @@ fun HomeScreen(
             personalized.take(4)
         } else {
             trendingHits
-                .filterNot { it.isLocalOnlyTrack }
+                .filterNot {
+                it.isLocalOnlyTrack || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+            }
                 .map { it.artist.trim() }
                 .filter { isValidArtist(it) }
                 .distinct()
@@ -632,6 +662,7 @@ fun HomeScreen(
         }
 
         LazyColumn(
+            state = homeListState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
@@ -2066,14 +2097,6 @@ fun TrendingSongsHorizontalShelf(
                                                 onAddToQueue(track)
                                             }
                                         )
-                                        DropdownMenuItem(
-                                            text = { Text("Start Radio Mix", color = MaterialTheme.colorScheme.onSurface) },
-                                            leadingIcon = { Icon(Icons.Default.Radio, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                            onClick = {
-                                                showMenu = false
-                                                onStartRadio(track)
-                                            }
-                                        )
                                         val isLiked = track.originalTrack?.isLiked == true
                                         DropdownMenuItem(
                                             text = {
@@ -2679,25 +2702,24 @@ fun MusicVideosHorizontalShelf(
                 var showDownloadSheet by remember { mutableStateOf(false) }
                 val vidId = com.seitharol.data.resolver.InnerTubeStreamExtractor.extractVideoId(video.id)
                 val rectThumb = remember(video.artUrl, vidId) {
-                    if (com.seitharol.data.resolver.InnerTubeStreamExtractor.isRectangularVideoThumbnailUrl(video.artUrl)) {
-                        video.artUrl
-                    } else if (!vidId.isNullOrBlank()) {
-                        "https://i.ytimg.com/vi/$vidId/hqdefault.jpg"
+                    val raw = if (!vidId.isNullOrBlank()) {
+                        "https://i.ytimg.com/vi/$vidId/mqdefault.jpg"
                     } else {
                         video.artUrl
                     }
+                    com.example.data.remote.InnerTubeResolver.upgradeThumbnailUrl(raw)
                 }
 
                 Column(
                     modifier = Modifier
-                        .width(228.dp)
+                        .width(268.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { onVideoClick(video) }
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(128.dp)
+                            .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center

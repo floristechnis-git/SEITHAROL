@@ -487,20 +487,18 @@ private fun DiscoverShortPage(
                         .padding(vertical = 4.dp)
                 ) {
                     val profileSvgPainter = painterResource(id = R.drawable.ic_artist_profile_svg)
-                    Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
-                        AsyncImage(
-                            model = avatarModel.ifBlank { R.drawable.ic_artist_profile_svg },
-                            contentDescription = primaryArtist,
-                            placeholder = profileSvgPainter,
-                            error = profileSvgPainter,
-                            fallback = profileSvgPainter,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                        )
-                    }
+                    AsyncImage(
+                        model = avatarModel.ifBlank { R.drawable.ic_artist_profile_svg },
+                        contentDescription = primaryArtist,
+                        placeholder = profileSvgPainter,
+                        error = profileSvgPainter,
+                        fallback = profileSvgPainter,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(

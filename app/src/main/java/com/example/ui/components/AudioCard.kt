@@ -131,51 +131,14 @@ fun SeitharolPullToRefreshBox(
     ) {
         content()
 
-        if (animatedOffsetPx > 6f || effectiveRefreshing) {
-            val progressFraction = (animatedOffsetPx / triggerThresholdPx).coerceIn(0f, 1f)
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp)
-                    .graphicsLayer {
-                        translationY = (animatedOffsetPx - 24f).coerceAtLeast(0f)
-                        alpha = if (effectiveRefreshing) 1f else progressFraction
-                        scaleX = if (effectiveRefreshing) 1f else (0.7f + 0.3f * progressFraction)
-                        scaleY = if (effectiveRefreshing) 1f else (0.7f + 0.3f * progressFraction)
-                    }
-                    .size(40.dp)
-                    .zIndex(10f),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shadowElevation = 6.dp
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (effectiveRefreshing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Pull to refresh",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .graphicsLayer { rotationZ = progressFraction * 220f }
-                        )
-                    }
-                }
-            }
-        }
+        // Top-center floating circular loader removed so screens use their single horizontal cross-loader cleanly.
     }
 }
 
 /**
  * Standard Track Row from SEITHAROL design:
  * - Full song/video title visibility (2-line support + full untruncated header in 3-dot menu).
- * - Unified 3-dot options menu across all pages (Play Now, Play Next, Add to Queue, Start Radio Mix,
+ * - Unified 3-dot options menu across all pages (Play Now, Play Next, Add to Queue,
  *   Save/Remove Liked Songs, Add to Playlist, Go to Artist/Channel, Download/Remove Offline, Share).
  * - Automatically clears search focus and dismisses soft keyboard on any action.
  * - Supports local video frame thumbnail extraction and preface badges.
@@ -200,7 +163,8 @@ fun TrackCard(
     onShareClick: (() -> Unit)? = null,
     onRemoveFromPlaylistClick: (() -> Unit)? = null,
     onRemoveFromHistoryClick: (() -> Unit)? = null,
-    onRemoveDownloadClick: (() -> Unit)? = null
+    onRemoveDownloadClick: (() -> Unit)? = null,
+    forceCompactRow: Boolean = false
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showDownloadFormatSheet by remember { mutableStateOf(false) }
@@ -223,12 +187,17 @@ fun TrackCard(
     }
     val cardBorder: BorderStroke? = null
 
-    val isVideoCard = track.isVideoTrack
+    val isVideoCard = track.isVideoTrack && !forceCompactRow
 
     Surface(
         modifier = modifier
-            .fillMaxWidth()
-            .then(if (isVideoCard) Modifier.padding(horizontal = 14.dp, vertical = 7.dp) else Modifier)
+            .then(
+                if (isVideoCard) {
+                    Modifier.fillMaxWidth(0.98f).padding(vertical = 7.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+            )
             .clip(RoundedCornerShape(16.dp))
             .clickable {
                 dismissKeyboardIfOpen()
@@ -261,6 +230,7 @@ fun TrackCard(
                         isVideo = true,
                         contentDescription = "Cover for ${track.title}",
                         contentScale = ContentScale.Crop,
+                        targetSize = com.seitharol.util.ThumbnailTargetSize.CARD_MEDIUM,
                         modifier = Modifier.fillMaxSize()
                     )
                     if (isPlaying) {
@@ -403,6 +373,7 @@ fun TrackCard(
                                 onDismiss = { showMenu = false },
                                 dismissKeyboardIfOpen = dismissKeyboardIfOpen,
                                 onTrackClick = onTrackClick,
+                                onLikeClick = onLikeClick,
                                 onPlayNextClick = onPlayNextClick,
                                 onAddToQueueClick = onAddToQueueClick,
                                 onAddToPlaylistClick = onAddToPlaylistClick,
@@ -570,6 +541,7 @@ fun TrackCard(
                     onDismiss = { showMenu = false },
                     dismissKeyboardIfOpen = dismissKeyboardIfOpen,
                     onTrackClick = onTrackClick,
+                    onLikeClick = onLikeClick,
                     onPlayNextClick = onPlayNextClick,
                     onAddToQueueClick = onAddToQueueClick,
                     onAddToPlaylistClick = onAddToPlaylistClick,
@@ -610,6 +582,7 @@ private fun VideoStackedDropdownMenu(
     onDismiss: () -> Unit,
     dismissKeyboardIfOpen: () -> Unit,
     onTrackClick: () -> Unit,
+    onLikeClick: () -> Unit,
     onPlayNextClick: (() -> Unit)?,
     onAddToQueueClick: (() -> Unit)?,
     onAddToPlaylistClick: (() -> Unit)?,
@@ -680,13 +653,6 @@ private fun VideoStackedDropdownMenu(
                 onClick = { onDismiss(); dismissKeyboardIfOpen(); onAddToQueueClick() }
             )
         }
-        if (!track.isLocalOnlyTrack) {
-            DropdownMenuItem(
-                text = { Text("Start Radio Mix", color = MaterialTheme.colorScheme.onSurface) },
-                leadingIcon = { Icon(Icons.Default.Radio, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                onClick = { onDismiss(); dismissKeyboardIfOpen(); if (onStartRadioClick != null) onStartRadioClick() else onTrackClick() }
-            )
-        }
         DropdownMenuItem(
             text = { Text(if (track.isLiked) "Remove from Liked Songs" else "Save to Liked Songs", color = MaterialTheme.colorScheme.onSurface) },
             leadingIcon = {
@@ -696,7 +662,7 @@ private fun VideoStackedDropdownMenu(
                     tint = if (track.isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
-            onClick = { onDismiss(); dismissKeyboardIfOpen(); onTrackClick() }
+            onClick = { onDismiss(); dismissKeyboardIfOpen(); onLikeClick() }
         )
         if (onAddToPlaylistClick != null) {
             DropdownMenuItem(
@@ -1053,7 +1019,7 @@ fun SuggestedArtistItem(
             // Profile SVG always sits as the base layer before image loads or when blank
             ArtistProfileSvgIcon(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(60.dp)
             )
             if (resolvedAvatar.isNotBlank()) {
                 AsyncImage(

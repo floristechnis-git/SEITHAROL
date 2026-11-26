@@ -927,6 +927,7 @@ fun HistoryScreen(
                                 },
                                 onRemoveFromHistoryClick = { viewModel.deleteTrackFromHistory(track.id) },
                                 onRemoveDownloadClick = { viewModel.removeDownload(track.id) },
+                                forceCompactRow = true,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
                             )
                         }

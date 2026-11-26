@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,10 @@ import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.SyneFontFamily
 import com.example.R
 import com.seitharol.data.resolver.VidLinkRawMovieStreamer
+import com.seitharol.data.preferences.AppSettingsManager
+import com.seitharol.util.ThumbnailTargetSize
+import com.seitharol.util.ThumbnailUrlOptimizer
+import kotlinx.coroutines.CancellationException
 
 /**
  * Dribbble-inspired Netflix/Prime-style Movie & TV Series Preview Screen
@@ -52,6 +58,8 @@ fun MovieDetailScreen(
     val onBgColor = MaterialTheme.colorScheme.onBackground
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
     val appLogoPainter = painterResource(id = R.drawable.ic_splash_logo)
+    val context = LocalContext.current
+    val thumbnailSettings by remember { AppSettingsManager.getInstance(context) }.state.collectAsState()
 
     var preview by remember(seedTrack.id) { mutableStateOf<VidLinkRawMovieStreamer.TitlePreview?>(null) }
     var isLoading by remember(seedTrack.id) { mutableStateOf(true) }
@@ -60,9 +68,13 @@ fun MovieDetailScreen(
     var availableLanguages by remember(seedTrack.id) {
         mutableStateOf<List<VidLinkRawMovieStreamer.MovieAudioLanguage>>(emptyList())
     }
-    var selectedAudioLanguage by remember(seedTrack.id) { mutableStateOf("") }
+    var selectedAudioLanguage by rememberSaveable(seedTrack.id) { mutableStateOf("") }
     var isLanguagesLoading by remember(seedTrack.id) { mutableStateOf(false) }
+    var hasLanguageDiscoveryRun by remember(seedTrack.id) { mutableStateOf(false) }
     var isLanguageMenuExpanded by remember(seedTrack.id) { mutableStateOf(false) }
+    var languagesByTrackId by remember(seedTrack.id) {
+        mutableStateOf<Map<String, List<VidLinkRawMovieStreamer.MovieAudioLanguage>>>(emptyMap())
+    }
 
     LaunchedEffect(seedTrack.id) {
         isLoading = true
@@ -79,27 +91,47 @@ fun MovieDetailScreen(
             ?: preview?.seasons?.firstOrNull()
     }
 
-    LaunchedEffect(isLoading, preview, selectedSeasonNumber) {
+    val loadedPreview = preview
+    val languageTrack = when {
+        loadedPreview == null -> seedTrack
+        loadedPreview.isSeries -> {
+            val episode = activeSeason?.episodes?.firstOrNull()
+                ?: VidLinkRawMovieStreamer.EpisodeItem(1, 1, "Episode 1", "", loadedPreview.backdrop, loadedPreview.runtime, "")
+            VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loadedPreview, episode)
+        }
+        else -> VidLinkRawMovieStreamer.buildMoviePlayableTrack(loadedPreview)
+    }
+
+    LaunchedEffect(isLoading, languageTrack.id) {
         if (isLoading) return@LaunchedEffect
-        isLanguagesLoading = true
-        val loaded = preview
-        val languageTrack = when {
-            loaded == null -> seedTrack
-            loaded.isSeries -> {
-                val episode = activeSeason?.episodes?.firstOrNull()
-                    ?: VidLinkRawMovieStreamer.EpisodeItem(1, 1, "Episode 1", "", loaded.backdrop, loaded.runtime, "")
-                VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, episode)
+        val cached = languagesByTrackId[languageTrack.id]
+        if (cached != null) {
+            availableLanguages = cached
+            if (selectedAudioLanguage.isNotBlank() && cached.none { it.code == selectedAudioLanguage }) {
+                selectedAudioLanguage = ""
             }
-            else -> VidLinkRawMovieStreamer.buildMoviePlayableTrack(loaded)
+            hasLanguageDiscoveryRun = true
+            return@LaunchedEffect
         }
-        val languages = runCatching {
-            VidLinkRawMovieStreamer.fetchAvailableAudioLanguages(languageTrack)
-        }.getOrDefault(emptyList())
-        availableLanguages = languages
-        if (selectedAudioLanguage.isNotBlank() && languages.none { it.code == selectedAudioLanguage }) {
-            selectedAudioLanguage = ""
+        isLanguagesLoading = true
+        hasLanguageDiscoveryRun = false
+        availableLanguages = emptyList()
+        try {
+            val languages = VidLinkRawMovieStreamer.fetchAvailableAudioLanguages(languageTrack)
+            languagesByTrackId = languagesByTrackId + (languageTrack.id to languages)
+            availableLanguages = languages
+            if (selectedAudioLanguage.isNotBlank() && languages.none { it.code == selectedAudioLanguage }) {
+                selectedAudioLanguage = ""
+            }
+            hasLanguageDiscoveryRun = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            availableLanguages = emptyList()
+            hasLanguageDiscoveryRun = true
+        } finally {
+            isLanguagesLoading = false
         }
-        isLanguagesLoading = false
     }
 
     Box(
@@ -119,7 +151,12 @@ fun MovieDetailScreen(
                         .height(310.dp)
                 ) {
                     AsyncImage(
-                        model = (preview?.backdrop?.ifBlank { preview?.poster } ?: seedTrack.artUrl),
+                        model = ThumbnailUrlOptimizer.optimize(
+                            preview?.backdrop?.ifBlank { preview?.poster } ?: seedTrack.artUrl,
+                            thumbnailSettings.thumbnailQuality,
+                            ThumbnailTargetSize.HERO_LARGE,
+                            context
+                        ),
                         contentDescription = preview?.title ?: seedTrack.title,
                         placeholder = appLogoPainter,
                         error = appLogoPainter,
@@ -198,7 +235,12 @@ fun MovieDetailScreen(
                                 .height(134.dp)
                         ) {
                             AsyncImage(
-                                model = (preview?.poster?.ifBlank { seedTrack.artUrl } ?: seedTrack.artUrl),
+                                model = ThumbnailUrlOptimizer.optimize(
+                                    preview?.poster?.ifBlank { seedTrack.artUrl } ?: seedTrack.artUrl,
+                                    thumbnailSettings.thumbnailQuality,
+                                    ThumbnailTargetSize.CARD_MEDIUM,
+                                    context
+                                ),
                                 contentDescription = preview?.title ?: seedTrack.title,
                                 placeholder = appLogoPainter,
                                 error = appLogoPainter,
@@ -372,7 +414,7 @@ fun MovieDetailScreen(
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { isLanguageMenuExpanded = true },
-                            enabled = !isLanguagesLoading,
+                            enabled = true,
                             shape = RoundedCornerShape(13.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -422,7 +464,7 @@ fun MovieDetailScreen(
                             }
                         }
                     }
-                    if (!isLanguagesLoading && availableLanguages.isEmpty()) {
+                    if (hasLanguageDiscoveryRun && !isLanguagesLoading && availableLanguages.isEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "No alternate audio languages were reported by the available providers.",
@@ -619,7 +661,12 @@ fun MovieDetailScreen(
                                         .background(MaterialTheme.colorScheme.surface)
                                 ) {
                                     AsyncImage(
-                                        model = ep.thumbnail,
+                                        model = ThumbnailUrlOptimizer.optimize(
+                                            ep.thumbnail,
+                                            thumbnailSettings.thumbnailQuality,
+                                            ThumbnailTargetSize.CARD_MEDIUM,
+                                            context
+                                        ),
                                         contentDescription = ep.title,
                                         placeholder = appLogoPainter,
                                         error = appLogoPainter,

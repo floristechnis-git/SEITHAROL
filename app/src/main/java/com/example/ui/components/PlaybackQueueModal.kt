@@ -54,6 +54,7 @@ import com.example.ui.CascadeViewModel
 import com.example.ui.theme.*
 import com.seitharol.data.resolver.TrackMetadata
 import com.seitharol.player.QueueRecommendationEngine
+import com.seitharol.ui.components.UniversalMediaThumbnail
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -502,6 +503,15 @@ fun PlaybackQueueModal(
                             shape = RoundedCornerShape(12.dp),
                             shadowElevation = if (isDragging) 14.dp else 0.dp
                         ) {
+                            val isVideoQueueItem = track.isVideoTrack
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (isVideoQueueItem) {
+                                    QueueItemThumbnail(
+                                        track = track,
+                                        expanded = true,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 5.dp)
+                                    )
+                                }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -522,59 +532,8 @@ fun PlaybackQueueModal(
 
                                 Spacer(modifier = Modifier.width(6.dp))
 
-                                val isVideoQueueItem = track.isVideoTrack || isCurrentVideo
-                                Box(
-                                    modifier = if (isVideoQueueItem) {
-                                        Modifier
-                                            .width(86.dp)
-                                            .height(48.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    } else {
-                                        Modifier
-                                            .size(46.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val upgradedArt = InnerTubeResolver.upgradeThumbnailUrl(track.artUrl)
-                                    if (upgradedArt.isBlank()) {
-                                        Image(
-                                            painter = appLogoPainter,
-                                            contentDescription = track.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        AsyncImage(
-                                            model = upgradedArt,
-                                            contentDescription = track.title,
-                                            placeholder = appLogoPainter,
-                                            error = appLogoPainter,
-                                            fallback = appLogoPainter,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                    if (isVideoQueueItem && track.durationMs > 0L) {
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = Color.Black.copy(alpha = 0.78f),
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(3.dp)
-                                        ) {
-                                            Text(
-                                                text = track.durationFormatted,
-                                                color = Color.White,
-                                                fontSize = 9.sp,
-                                                fontFamily = OutfitFontFamily,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
+                                if (!isVideoQueueItem) {
+                                    QueueItemThumbnail(track = track, expanded = false)
                                 }
 
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -587,7 +546,8 @@ fun PlaybackQueueModal(
                                             fontFamily = OutfitFontFamily,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 14.sp,
-                                            maxLines = 1,
+                                            lineHeight = 18.sp,
+                                            maxLines = if (isVideoQueueItem) 2 else 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
@@ -642,6 +602,7 @@ fun PlaybackQueueModal(
                                 }
 
 
+                            }
                             }
                         }
                     }
@@ -783,7 +744,8 @@ fun PlaybackQueueModal(
                                                 fontSize = 13.sp,
                                                 fontFamily = OutfitFontFamily,
                                                 fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
+                                                lineHeight = 17.sp,
+                                                maxLines = if (isSuggestedVideo) 2 else 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
@@ -822,6 +784,62 @@ fun PlaybackQueueModal(
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun QueueItemThumbnail(
+    track: Track,
+    expanded: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .then(
+                if (expanded) {
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                } else {
+                    Modifier.size(46.dp)
+                }
+            )
+            .clip(RoundedCornerShape(if (expanded) 10.dp else 8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        val effectiveLocalPath = track.localPath?.takeIf { it.isNotBlank() }
+            ?: track.audioUrl.takeIf { com.seitharol.ui.components.LocalVideoFrameCache.isLocalVideoSource(it) }
+            ?: track.id.takeIf { com.seitharol.ui.components.LocalVideoFrameCache.isLocalVideoSource(it) }
+        UniversalMediaThumbnail(
+            artUrl = InnerTubeResolver.upgradeThumbnailUrl(track.artUrl),
+            localPath = effectiveLocalPath,
+            isVideo = track.isVideoTrack || effectiveLocalPath != null,
+            contentDescription = track.title,
+            contentScale = ContentScale.Crop,
+            targetSize = if (expanded) {
+                com.seitharol.util.ThumbnailTargetSize.CARD_MEDIUM
+            } else {
+                com.seitharol.util.ThumbnailTargetSize.LIST_THUMB
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (track.isVideoTrack && track.durationMs > 0L) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color.Black.copy(alpha = 0.78f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(if (expanded) 7.dp else 3.dp)
+            ) {
+                Text(
+                    text = track.durationFormatted,
+                    color = Color.White,
+                    fontSize = if (expanded) 10.sp else 9.sp,
+                    fontFamily = OutfitFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
         }
     }
 }

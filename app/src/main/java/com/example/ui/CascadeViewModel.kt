@@ -324,10 +324,19 @@ class CascadeViewModel(
     fun refreshQueueSuggestions(seedTrack: Track?, forceReload: Boolean = false) {
         val state = playerState.value
         // Always anchor Up Next suggestions on the FIRST online song of the queue so advancing to next songs never switches Up Next!
-        val anchorSeed = state.queue.firstOrNull { !it.isLocalOnlyTrack } ?: seedTrack ?: state.currentTrack
+        val isMovieSeed = (seedTrack ?: state.currentTrack)?.let {
+            com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(it)
+        } == true
+        val anchorSeed = if (isMovieSeed) {
+            seedTrack ?: state.currentTrack
+        } else {
+            state.queue.firstOrNull { it.canSeedMusicPersonalization() } ?:
+                seedTrack?.takeIf { it.canSeedMusicPersonalization() } ?:
+                state.currentTrack?.takeIf { it.canSeedMusicPersonalization() }
+        }
         val isLocalSingle = anchorSeed != null && anchorSeed.isLocalOnlyTrack && state.queue.all { it.isLocalOnlyTrack }
         // Suppress suggestions ONLY when offline or when playing a local single file (no online tracks in queue)
-        if (anchorSeed == null || isOfflineMode.value || isLocalSingle || com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(anchorSeed)) {
+        if (anchorSeed == null || isOfflineMode.value || isLocalSingle) {
             lastSuggestionsSeedId = null
             _queueVideoSuggestions.value = emptyList()
             return
@@ -342,12 +351,12 @@ class CascadeViewModel(
                 val effectiveSeed = anchorSeed
                 val isVideo = state.isVideoMode || effectiveSeed.isVideoTrack || (state.queue.isNotEmpty() && state.queue.all { it.isVideoTrack })
                 val historyArtistNames = activeHistory.value
-                    .filterNot { it.isLocalOnlyTrack }
+                    .filter { it.canSeedMusicPersonalization() }
                     .map { it.artist.trim() }
                     .filter { it.isNotBlank() && !it.equals("Unknown Artist", true) }
                     .distinct()
                     .take(5)
-                val queueMeta = state.queue.filterNot { it.isLocalOnlyTrack }.map {
+                val queueMeta = state.queue.filter { it.canSeedMusicPersonalization() }.map {
                     com.seitharol.data.resolver.TrackMetadata(
                         id = it.id,
                         title = it.title,
@@ -691,7 +700,7 @@ class CascadeViewModel(
             return try {
                 val state = playerState.value
                 val isVideo = state.isVideoMode || seedTrack.isVideoTrack || (state.queue.isNotEmpty() && state.queue.all { it.isVideoTrack })
-                val queueMeta = state.queue.filterNot { it.isLocalOnlyTrack }.map {
+                val queueMeta = state.queue.filter { it.canSeedMusicPersonalization() }.map {
                     com.seitharol.data.resolver.TrackMetadata(
                         id = it.id,
                         title = it.title,
@@ -883,12 +892,16 @@ class CascadeViewModel(
     }
 
     private var homeLoadJob: Job? = null
+    private var discoverLoadJob: Job? = null
+
+    private fun Track.canSeedMusicPersonalization(): Boolean =
+        !isLocalOnlyTrack && !com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(this)
 
     fun loadHomeScreenMusic(isBackgroundUpdate: Boolean = false) {
         homeLoadJob?.cancel()
         homeLoadJob = viewModelScope.launch(vmExceptionHandler) {
             if (isOfflineMode.value || !com.example.util.ErrorFormatter.isOnline(com.example.CascadeApplication.instance)) {
-                val offlineTracks = downloadedTracks.value.filterNot { it.isLocalOnlyTrack }
+                val offlineTracks = downloadedTracks.value.filter { it.canSeedMusicPersonalization() }
                 if (offlineTracks.isNotEmpty()) {
                     personalizedTracks.value = offlineTracks
                     trendingHits.value = offlineTracks
@@ -907,12 +920,12 @@ class CascadeViewModel(
                 val dbHistory = musicRepository.getActiveHistory().firstOrNull().orEmpty()
                 val dbArchived = runCatching { musicRepository.getArchivedHistory().firstOrNull().orEmpty() }.getOrDefault(emptyList())
                 val rawFullHistory = (activeHistory.value + dbHistory + dbArchived)
-                    .filterNot { it.isLocalOnlyTrack }
+                    .filter { it.canSeedMusicPersonalization() }
                 val realHistory = rawFullHistory.distinctBy { it.id }
 
                 val dbLiked = musicRepository.getLikedTracks().firstOrNull().orEmpty()
                 val realLiked = (likedTracks.value + dbLiked)
-                    .filterNot { it.isLocalOnlyTrack }
+                    .filter { it.canSeedMusicPersonalization() }
                     .distinctBy { it.id }
                 val likedIds = realLiked.map { it.id }.toSet()
                 val dlMap = downloadedTracksById.value
@@ -1192,19 +1205,20 @@ class CascadeViewModel(
     }
 
     fun loadDiscoverFeed() {
-        viewModelScope.launch(vmExceptionHandler) {
+        discoverLoadJob?.cancel()
+        discoverLoadJob = viewModelScope.launch(vmExceptionHandler) {
             if (isOfflineMode.value) return@launch
             try {
                 val dbHist = musicRepository.getActiveHistory().firstOrNull().orEmpty()
                 val dbArchived = runCatching { musicRepository.getArchivedHistory().firstOrNull().orEmpty() }.getOrDefault(emptyList())
                 val hist = (activeHistory.value + dbHist + dbArchived)
-                    .filterNot { it.isLocalOnlyTrack }
+                    .filter { it.canSeedMusicPersonalization() }
                     .distinctBy { it.id }
                     .map { it.toNormalizedTrack() }
 
                 val dbLiked = musicRepository.getLikedTracks().firstOrNull().orEmpty()
                 val liked = (likedTracks.value + dbLiked)
-                    .filterNot { it.isLocalOnlyTrack }
+                    .filter { it.canSeedMusicPersonalization() }
                     .distinctBy { it.id }
                     .map { it.toNormalizedTrack() }
 
@@ -1553,7 +1567,7 @@ class CascadeViewModel(
         } else track
 
         val isMovie = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(effectiveTrack)
-        if (effectiveTrack.isLocalOnlyTrack || isOfflineMode.value || isMovie) {
+        if (effectiveTrack.isLocalOnlyTrack || isOfflineMode.value) {
             _queueVideoSuggestions.value = emptyList()
             playerManager.isAutoplayEnabled = false
         } else {
@@ -1562,7 +1576,7 @@ class CascadeViewModel(
         automixFetchJob?.cancel()
         lastSuggestionsSeedId = null
         playerManager.playTrack(effectiveTrack)
-        if (!effectiveTrack.isLocalOnlyTrack && !isOfflineMode.value && !isMovie) {
+        if (!effectiveTrack.isLocalOnlyTrack && !isOfflineMode.value) {
             refreshQueueSuggestions(effectiveTrack, forceReload = true)
         }
         automixFetchJob = viewModelScope.launch(vmExceptionHandler) {
@@ -2348,7 +2362,8 @@ class CascadeViewModel(
     fun setMuted(muted: Boolean) = playerManager.setMuted(muted)
     fun setVideoMode(enabled: Boolean) = playerManager.setVideoMode(enabled)
     fun setPlaybackSpeed(speed: Float) = playerManager.setPlaybackSpeed(speed)
-    fun attachVideoTextureView(textureView: android.view.TextureView?) = playerManager.attachVideoTextureView(textureView)
+    fun attachVideoTextureView(textureView: android.view.TextureView?, forceRebind: Boolean = false) =
+        playerManager.attachVideoTextureView(textureView, forceRebind)
     fun toggleCaptions() = playerManager.toggleCaptions()
     fun detachVideoTextureView(textureView: android.view.TextureView?) = playerManager.detachVideoTextureView(textureView)
     fun setTemporaryTrackQuality(quality: AudioQuality) = playerManager.setTemporaryTrackQuality(quality)
@@ -2404,9 +2419,13 @@ class CascadeViewModel(
 
     fun toggleAutoSuggest() {
         autoSuggestManager.toggleAutoSuggest()
-        playerManager.isAutoplayEnabled = autoSuggestManager.isAutoSuggestEnabled.value && !isOfflineMode.value
+        val nowEnabled = autoSuggestManager.isAutoSuggestEnabled.value && !isOfflineMode.value
+        playerManager.isAutoplayEnabled = nowEnabled
         if (!isOfflineMode.value) {
             refreshQueueSuggestions(playerState.value.currentTrack)
+            if (nowEnabled && playerState.value.isEnded) {
+                playerManager.triggerAutoplayNext()
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package com.example
 
 import com.seitharol.data.resolver.VidLinkRawMovieStreamer
+import com.seitharol.data.resolver.VidLinkRawMovieStreamer.supportsAudioLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,6 +38,21 @@ class VidLinkRawMovieStreamerTest {
 
         assertEquals(listOf("en", "hi", "ta"), languages.map { it.code })
         assertEquals(listOf("English", "Hindi", "Tamil"), languages.map { it.label })
+    }
+
+    @Test
+    fun hlsParserDoesNotTreatQualityOrDubLabelsAsLanguages() {
+        val playlist = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="HD",URI="hd.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Dub",URI="dub.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="xyz",NAME="Custom",URI="custom.m3u8"
+        """.trimIndent()
+
+        assertEquals(
+            listOf("xyz"),
+            VidLinkRawMovieStreamer.parseHlsAudioLanguages(playlist).map { it.code }
+        )
     }
 
     @Test

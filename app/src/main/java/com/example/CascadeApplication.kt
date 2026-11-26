@@ -29,7 +29,11 @@ class CascadeApplication : Application(), coil.ImageLoaderFactory {
     fun isLowRamPhone(): Boolean {
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val maxHeap = Runtime.getRuntime().maxMemory()
-        return am?.isLowRamDevice == true || maxHeap <= 200L * 1024L * 1024L
+        val totalRam = am?.let { manager ->
+            ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
+        } ?: Long.MAX_VALUE
+        return am?.isLowRamDevice == true || maxHeap <= 200L * 1024L * 1024L ||
+            totalRam <= 3L * 1024L * 1024L * 1024L
     }
 
     override fun newImageLoader(): coil.ImageLoader {
@@ -43,7 +47,7 @@ class CascadeApplication : Application(), coil.ImageLoaderFactory {
             .diskCache {
                 coil.disk.DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(if (lowRam) 20L * 1024 * 1024 else 30L * 1024 * 1024)
+                    .maxSizeBytes(if (lowRam) 64L * 1024 * 1024 else 128L * 1024 * 1024)
                     .build()
             }
             .allowRgb565(true) // Halves bitmap RAM usage (2 bytes/pixel instead of 4) on 2GB RAM phones
@@ -56,6 +60,7 @@ class CascadeApplication : Application(), coil.ImageLoaderFactory {
     private fun releaseNonEssentialMemory() {
         runCatching { OuterTuneResolvingDataSource.trimMemory() }
         runCatching { MediaPlaybackService.trimMemory() }
+        runCatching { com.seitharol.data.resolver.VidLinkRawMovieStreamer.trimCaches() }
         runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
     }
 
@@ -100,6 +105,7 @@ class CascadeApplication : Application(), coil.ImageLoaderFactory {
         ) {
             runCatching { OuterTuneResolvingDataSource.trimMemory() }
             runCatching { MediaPlaybackService.trimMemory() }
+            runCatching { com.seitharol.data.resolver.VidLinkRawMovieStreamer.trimCaches() }
         }
         // Only clear Coil memory cache under genuine low-memory pressure or deep background eviction.
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
@@ -131,7 +137,11 @@ class CascadeApplication : Application(), coil.ImageLoaderFactory {
                 val ctx = context ?: (if (::instance.isInitialized) instance else null)
                 val am = ctx?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 val maxHeap = Runtime.getRuntime().maxMemory()
-                am?.isLowRamDevice == true || maxHeap <= 200L * 1024L * 1024L
+                val totalRam = am?.let { manager ->
+                    ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
+                } ?: Long.MAX_VALUE
+                am?.isLowRamDevice == true || maxHeap <= 200L * 1024L * 1024L ||
+                    totalRam <= 3L * 1024L * 1024L * 1024L
             } catch (_: Throwable) {
                 false
             }

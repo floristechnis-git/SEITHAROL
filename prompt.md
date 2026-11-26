@@ -1,0 +1,10 @@
+- In Language selector option button it loads for 10s and then it selects (Auto(based on provider)) and no more other option, The new video/movie frame is applied to most of screen even history but you forgot to add that feature in upnext and device local mp4's, also the mp4 thumbnail of local media doesn't show thumbnail in the upnext.
+- increase the thumbnail size to cover 98% width for video/movies.
+- movies/tv series are still used for personalization of homefeed stop that.
+- notification & past , why past I told you no past and you added past, remove that past message feeds
+- Why is there add to radio ... in dropdown option for video/audios remove that we already have clicks to play.
+- When playing videos I encountered several issue, in full screen I encountered frozen frame of a video and audio still playing until I am out of full screen, The autoplay next button in the video frame doesn't work at all, always replay shows and does't play the next.
+- Confirm the all results of movie/tv series search actually works for all, "The encharted mountain" it was the one that doesn't plays.
+- very slow loading of thumbnails, bg image in case of movie, it is very slow improve the speeds , set the quality making it same setting as thumbnail quality settings in settings.
+- Optimize app's speed and make sure it's not too heavy for a 2GB RAM phone.
+- Some of the new changes have made our app less aesthetic, (Find out those UI, brainstrome ideas to fix, picture the UI/UX and confirm from user before making changes for the frontend codes, this also includes text context in our app).

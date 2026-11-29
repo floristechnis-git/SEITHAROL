@@ -64,7 +64,9 @@ object VidLinkRawMovieStreamer {
         /** Language explicitly attached to this entire source by its provider. */
         val audioLanguage: MovieAudioLanguage? = null,
         /** Alternate audio renditions advertised by an HLS master playlist. */
-        val availableAudioLanguages: List<MovieAudioLanguage> = emptyList()
+        val availableAudioLanguages: List<MovieAudioLanguage> = emptyList(),
+        /** True when the upstream provider explicitly returned custom headers (e.g. filmboom.top). */
+        val keepExplicitHeaders: Boolean = false
     )
 
     data class EpisodeItem(
@@ -217,18 +219,23 @@ object VidLinkRawMovieStreamer {
         return null
     }
 
+    fun getRecordedStreamHeaders(url: String): Map<String, String> = streamHeadersByUrl[url].orEmpty()
+
     private fun recordStreamHeaders(stream: RawMovieStream) {
         val map = LinkedHashMap<String, String>()
         map["User-Agent"] = BROWSER_UA
         map["Accept"] = "*/*"
-        if (!stream.referer.isNullOrBlank() && !shouldStripReferer(stream.streamUrl)) {
+        val strip = !stream.keepExplicitHeaders && shouldStripReferer(stream.streamUrl)
+        if (!stream.referer.isNullOrBlank() && !strip) {
             map["Referer"] = stream.referer
         }
-        if (!stream.origin.isNullOrBlank() && !shouldStripReferer(stream.streamUrl)) {
+        if (!stream.origin.isNullOrBlank() && !strip) {
             map["Origin"] = stream.origin
         }
         streamHeadersByUrl[stream.streamUrl] = map
     }
+
+    internal fun isNoRefererHost(urlOrHost: String): Boolean = shouldStripReferer(urlOrHost)
 
     private fun shouldStripReferer(urlOrHost: String): Boolean {
         val lower = urlOrHost.lowercase()
@@ -669,7 +676,6 @@ object VidLinkRawMovieStreamer {
 
             var candidates = loadMovieCandidates(track, forceRefresh = forceRefresh)
             if (!requestedLanguage.isNullOrBlank()) {
-                // Episodes can have different HLS renditions, so inspect each episode on demand.
                 candidates = enrichAudioLanguageMetadata(candidates)
                 if (candidates.isNotEmpty()) candidateListCache[track.id] = now to candidates
             }
@@ -679,20 +685,39 @@ object VidLinkRawMovieStreamer {
             }
             if (remaining.isEmpty()) return@withContext null
 
-            // Preserve the user's quality choice and probe only it plus one alternative. Waiting
-            // for every provider URL made cold playback slower without guaranteeing reachability.
             val preferred = pickByHeight(remaining, maxHeight) ?: return@withContext null
-            val alternative = remaining.firstOrNull { it.streamUrl != preferred.streamUrl }
-            val probeTargets = listOfNotNull(preferred, alternative)
+            // Probe preferred + up to 5 distinct-host/provider alternatives (lowest fitting maxHeight first) in one parallel burst
+            // so a 428/403 on one CDN immediately fails over to a working raw provider without a 60s ExoPlayer stall.
+            val hostAlternatives = remaining
+                .filter { it.streamUrl != preferred.streamUrl }
+                .sortedWith(
+                    compareBy<RawMovieStream> {
+                        val h = qualityHeight(it.qualityLabel) ?: it.qualityScore
+                        if (h <= maxHeight || maxHeight == Int.MAX_VALUE) 0 else 1
+                    }.thenBy { it.qualityScore }
+                        .thenBy { if (it.qualityLabel.contains("HEVC", ignoreCase = true)) 1 else 0 }
+                )
+                .distinctBy { runCatching { URL(it.streamUrl).host.lowercase(Locale.ROOT) }.getOrDefault(it.streamUrl) }
+                .take(5)
+            val probeTargets = listOf(preferred) + hostAlternatives
             val verified = coroutineScope {
                 probeTargets.map { candidate ->
-                    async(Dispatchers.IO) { probeAndNormalizeCandidate(candidate) }
-                }.awaitAll().filterNotNull()
+                    async(Dispatchers.IO) { candidate to probeAndNormalizeCandidate(candidate) }
+                }.awaitAll()
             }
-            val chosen = verified.firstOrNull { it.streamUrl == preferred.streamUrl }
-                ?: verified.firstOrNull()
-                // A timeout is not proof that a stream is dead; let ExoPlayer make the final attempt.
+            val chosen = verified.firstOrNull { (cand, res) -> cand.streamUrl == preferred.streamUrl && res != null }?.second
+                ?: verified.firstNotNullOfOrNull { it.second }
+                // If every candidate failed HTTP probe (rather than all timing out cleanly), try any unprobed remaining candidate before giving up
+                ?: run {
+                    val unprobed = remaining.filter { cand -> probeTargets.none { it.streamUrl == cand.streamUrl } }.take(4)
+                    if (unprobed.isNotEmpty()) {
+                        coroutineScope {
+                            unprobed.map { c -> async(Dispatchers.IO) { probeAndNormalizeCandidate(c) } }.awaitAll()
+                        }.firstOrNull { it != null }
+                    } else null
+                }
                 ?: preferred
+
             val finalStream = chosen
             Log.i(
                 TAG,
@@ -706,15 +731,19 @@ object VidLinkRawMovieStreamer {
 
     /** Returns only languages explicitly reported by providers or advertised in HLS audio renditions. */
     suspend fun fetchAvailableAudioLanguages(track: Track): List<MovieAudioLanguage> = withContext(Dispatchers.IO) {
-        val rawCandidates = withTimeoutOrNull(5_000L) {
+        val rawCandidates = withTimeoutOrNull(18_000L) {
             loadMovieCandidates(track)
         }.orEmpty()
         if (rawCandidates.isEmpty()) return@withContext emptyList()
-        val candidates = withTimeoutOrNull(3_200L) {
-            enrichAudioLanguageMetadata(rawCandidates.take(8))
-        } ?: rawCandidates
+        // Inspect ALL HLS / non-MP4 streams first (never slice take(8) before checking HLS!), plus keep explicit MP4/MKV language tags.
+        val hlsFirstOrder = rawCandidates.sortedBy { c ->
+            if (c.isHls || !c.streamUrl.contains(".mp4", ignoreCase = true)) 0 else 1
+        }
+        val candidates = withTimeoutOrNull(8_000L) {
+            enrichAudioLanguageMetadata(hlsFirstOrder)
+        } ?: hlsFirstOrder
         if (candidates.isNotEmpty()) {
-            candidateListCache[track.id] = System.currentTimeMillis() to candidates
+            candidateListCache[track.id] = System.currentTimeMillis() to candidates.sortedBy { it.qualityScore }
         }
         candidates.flatMap { candidate ->
             buildList {
@@ -739,43 +768,85 @@ object VidLinkRawMovieStreamer {
         val tmdbId = parsed.tmdbId?.takeIf { it.isNotBlank() }
             ?: resolveTmdbIdFromImdb(parsed.imdbId, parsed.isSeries)
         val hlsAllowed = InnerTubeStreamExtractor.isHlsSupported
+        val cleanTitle = track.title.substringBefore(" • ").trim()
+        val trackYear = Regex("""\b(19|20)\d{2}\b""").find(track.artist)?.value.orEmpty()
 
         val allCandidates: List<RawMovieStream> = coroutineScope {
             val vidlinkJob = async(Dispatchers.IO) {
                 if (tmdbId != null) {
-                    withTimeoutOrNull(4_200L) {
+                    withTimeoutOrNull(14_000L) {
                         runCatching { extractVidlinkCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
                     }.orEmpty()
                 } else emptyList()
             }
             val videasyJob = async(Dispatchers.IO) {
                 if (tmdbId != null) {
-                    withTimeoutOrNull(4_500L) {
-                        runCatching { extractVideasyCandidates(tmdbId, parsed.imdbId, parsed, track.title) }.getOrDefault(emptyList())
+                    withTimeoutOrNull(14_000L) {
+                        runCatching { extractVideasyCandidates(tmdbId, parsed.imdbId, parsed, cleanTitle, trackYear) }.getOrDefault(emptyList())
                     }.orEmpty()
                 } else emptyList()
             }
             val vidzeeJob = async(Dispatchers.IO) {
                 if (tmdbId != null) {
-                    withTimeoutOrNull(4_200L) {
+                    withTimeoutOrNull(12_000L) {
                         runCatching { extractVidzeeCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
+            }
+            val vixsrcJob = async(Dispatchers.IO) {
+                if (tmdbId != null && hlsAllowed) {
+                    withTimeoutOrNull(12_000L) {
+                        runCatching { extractVixsrcCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
+            }
+            val hexaJob = async(Dispatchers.IO) {
+                if (tmdbId != null) {
+                    withTimeoutOrNull(12_000L) {
+                        runCatching { extractHexaCandidates(tmdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
+            }
+            val yflixJob = async(Dispatchers.IO) {
+                if (tmdbId != null || parsed.imdbId.startsWith("tt")) {
+                    withTimeoutOrNull(14_000L) {
+                        runCatching { extractYflixCandidates(tmdbId.orEmpty(), parsed.imdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
+            }
+            val dahmerJob = async(Dispatchers.IO) {
+                if (cleanTitle.isNotBlank()) {
+                    withTimeoutOrNull(12_000L) {
+                        runCatching { extractDahmerCandidates(cleanTitle, trackYear, parsed) }.getOrDefault(emptyList())
                     }.orEmpty()
                 } else emptyList()
             }
             val vidsrcJob = async(Dispatchers.IO) {
                 if (parsed.imdbId.startsWith("tt")) {
-                    withTimeoutOrNull(4_200L) {
+                    withTimeoutOrNull(10_000L) {
                         runCatching { extractVidSrcAddonCandidates(parsed.imdbId, parsed) }.getOrDefault(emptyList())
                     }.orEmpty()
                 } else emptyList()
             }
-            (vidlinkJob.await() + videasyJob.await() + vidzeeJob.await() + vidsrcJob.await())
+            vidlinkJob.await() +
+                videasyJob.await() +
+                vidzeeJob.await() +
+                vixsrcJob.await() +
+                hexaJob.await() +
+                yflixJob.await() +
+                dahmerJob.await() +
+                vidsrcJob.await()
         }
 
         val sorted = allCandidates
             .filter { it.streamUrl.startsWith("http") && (!it.isHls || hlsAllowed) && it.streamUrl !in failedSet }
             .distinctBy { "${it.streamUrl}|${it.audioLanguage?.code.orEmpty()}" }
-            .sortedBy { it.qualityScore }
+            .sortedWith(
+                compareBy<RawMovieStream> { it.qualityScore }
+                    .thenBy { if (it.qualityLabel.contains("HEVC", ignoreCase = true) || it.qualityLabel.contains("MKV", ignoreCase = true)) 1 else 0 }
+                    .thenBy { it.qualityLabel }
+            )
+        sorted.forEach { recordStreamHeaders(it) }
         // Empty provider responses are often transient and must be retried on the next attempt.
         if (sorted.isNotEmpty()) candidateListCache[track.id] = now to sorted
         return sorted
@@ -786,7 +857,9 @@ object VidLinkRawMovieStreamer {
     ): List<RawMovieStream> = coroutineScope {
         val enriched = candidates.map { candidate ->
             async(Dispatchers.IO) {
-                val mayContainHls = candidate.isHls || !candidate.streamUrl.contains(".mp4", ignoreCase = true)
+                val mayContainHls = candidate.isHls ||
+                    candidate.streamUrl.contains(".m3u8", ignoreCase = true) ||
+                    candidate.streamUrl.contains("playlist", ignoreCase = true)
                 if (!mayContainHls || candidate.availableAudioLanguages.isNotEmpty()) {
                     return@async candidate
                 }
@@ -795,7 +868,7 @@ object VidLinkRawMovieStreamer {
                     return@async if (cachedLanguages.isEmpty()) candidate
                     else candidate.copy(availableAudioLanguages = cachedLanguages)
                 }
-                val stripHeaders = shouldStripReferer(candidate.streamUrl)
+                val stripHeaders = !candidate.keepExplicitHeaders && shouldStripReferer(candidate.streamUrl)
                 val headers = buildMap {
                     put("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, text/plain, */*")
                     if (!stripHeaders) {
@@ -803,7 +876,7 @@ object VidLinkRawMovieStreamer {
                         candidate.origin?.let { put("Origin", it) }
                     }
                 }
-                val playlist = httpGet(candidate.streamUrl, timeoutMs = 3500, extraHeaders = headers)
+                val playlist = httpGet(candidate.streamUrl, timeoutMs = 6_000, extraHeaders = headers)
                 val languages = playlist?.let(::parseHlsAudioLanguages).orEmpty()
                 // Cache only a successfully fetched playlist; timeouts and HTTP errors stay retryable.
                 if (playlist != null) audioLanguagesByPlaylistUrl[candidate.streamUrl] = languages
@@ -913,13 +986,21 @@ object VidLinkRawMovieStreamer {
      */
     private fun pickByHeight(candidates: List<RawMovieStream>, maxHeight: Int): RawMovieStream? {
         if (candidates.isEmpty()) return null
-        val sorted = candidates.sortedWith(compareBy<RawMovieStream> { it.qualityScore }.thenBy { it.qualityLabel })
+        val sorted = candidates.sortedWith(
+            compareBy<RawMovieStream> { it.qualityScore }
+                .thenByDescending { if (it.qualityLabel.contains("HEVC", ignoreCase = true) || it.qualityLabel.contains("MKV", ignoreCase = true)) 1 else 0 }
+                .thenBy { it.qualityLabel }
+        )
         return if (maxHeight == Int.MAX_VALUE) {
-            sorted.last() // Best available
+            sorted.last() // Best available (AVC/H.264 wins same-height ties over HEVC/MKV)
         } else {
-            // Pick the highest quality that is still ≤ maxHeight; fall back to lowest if none match
-            sorted.filter { (qualityHeight(it.qualityLabel) ?: it.qualityScore) <= maxHeight }.lastOrNull()
-                ?: sorted.first()
+            // Pick up to maxHeight (default 240p -> lowest available first); fall back to lowest AVC-preferred stream
+            val fitting = sorted.filter { (qualityHeight(it.qualityLabel) ?: it.qualityScore) <= maxHeight }
+            fitting.lastOrNull()
+                ?: candidates.minWithOrNull(
+                    compareBy<RawMovieStream> { it.qualityScore }
+                        .thenBy { if (it.qualityLabel.contains("HEVC", ignoreCase = true) || it.qualityLabel.contains("MKV", ignoreCase = true)) 1 else 0 }
+                )
         }
     }
 
@@ -979,30 +1060,47 @@ object VidLinkRawMovieStreamer {
         tmdbId: String,
         imdbId: String,
         parsed: ParsedTrackMeta,
-        title: String = ""
+        title: String = "",
+        year: String = ""
     ): List<RawMovieStream> = coroutineScope {
-        val servers = listOf("miami", "delhi", "mumbai", "vegas", "austin", "tokyo")
+        val servers = listOf(
+            Triple("miami", "", ""),
+            Triple("boise", "", ""),
+            Triple("vegas", "", ""),
+            Triple("austin", "English", "en"),
+            Triple("delhi", "Hindi", "hi"),
+            Triple("mumbai", "Hindi / Indian", "hi"),
+            Triple("tokyo", "Japanese", "ja"),
+            Triple("seoul", "Korean", "ko")
+        )
         val mediaType = if (parsed.isSeries) "tv" else "movie"
-        val encTitle = URLEncoder.encode(title.substringBefore(" • ").trim(), "UTF-8")
-        val jobs = servers.map { server ->
+        val encTitle = URLEncoder.encode(title.substringBefore(" • ").trim().ifBlank { "Movie" }, "UTF-8")
+        val encYear = URLEncoder.encode(year.ifBlank { "2024" }, "UTF-8")
+        val jobs = servers.map { (server, defaultLangLabel, defaultLangCode) ->
             async(Dispatchers.IO) {
-                withTimeoutOrNull(3_600L) {
+                withTimeoutOrNull(8_000L) {
                 runCatching {
                     val url = buildString {
                         append("https://api.wecollege.net/$server/sources?")
-                        append("title=$encTitle&mediaType=$mediaType")
+                        append("title=$encTitle&mediaType=$mediaType&year=$encYear")
                         if (parsed.isSeries) {
                             append("&episodeId=${parsed.episode}&seasonId=${parsed.season}")
                         }
                         append("&tmdbId=${URLEncoder.encode(tmdbId, "UTF-8")}")
                         append("&imdbId=${URLEncoder.encode(imdbId, "UTF-8")}")
                     }
-                    val body = httpGet(url, timeoutMs = 3500) ?: return@runCatching emptyList<RawMovieStream>()
-                    // Decode response via enc-dec.app
+                    val body = httpGet(
+                        url = url,
+                        timeoutMs = 7000,
+                        extraHeaders = mapOf(
+                            "Referer" to "https://player.videasy.net/",
+                            "Origin" to "https://player.videasy.net"
+                        )
+                    ) ?: return@runCatching emptyList<RawMovieStream>()
                     val decoded = httpPost(
                         url = "https://enc-dec.app/api/dec-videasy",
                         jsonBody = """{"text":${JSONObject.quote(body)},"id":${JSONObject.quote(tmdbId)}}""",
-                        timeoutMs = 5000
+                        timeoutMs = 7000
                     ) ?: body
                     val root = runCatching { JSONObject(decoded) }.getOrNull()
                         ?: runCatching { JSONObject(body) }.getOrNull()
@@ -1010,12 +1108,12 @@ object VidLinkRawMovieStreamer {
                     val result = root.optJSONObject("result") ?: root
                     val sources = result.optJSONArray("sources") ?: return@runCatching emptyList<RawMovieStream>()
                     val captionVtt = run {
-                        val subs = result.optJSONArray("subtitles")
+                        val subs = result.optJSONArray("subtitles") ?: result.optJSONArray("tracks")
                         var en: String? = null
                         var any: String? = null
                         if (subs != null) for (i in 0 until subs.length()) {
                             val s = subs.optJSONObject(i) ?: continue
-                            val u = s.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+                            val u = s.optString("url").ifBlank { s.optString("file") }.trim().takeIf { it.startsWith("http") } ?: continue
                             val lang = s.optString("lang").ifBlank { s.optString("language") }.lowercase()
                             if (lang.contains("en")) { en = u; break }
                             if (any == null) any = u
@@ -1025,19 +1123,21 @@ object VidLinkRawMovieStreamer {
                     val out = mutableListOf<RawMovieStream>()
                     for (i in 0 until sources.length()) {
                         val src = sources.optJSONObject(i) ?: continue
-                        val srcUrl = src.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+                        val srcUrl = src.optString("url").ifBlank { src.optString("file") }.trim().takeIf { it.startsWith("http") } ?: continue
                         val quality = src.optString("quality").ifBlank { src.optString("label").ifBlank { "unknown" } }
                         val isHls = srcUrl.contains(".m3u8", ignoreCase = true)
                         val score = qualityHeight(quality) ?: Int.MAX_VALUE
+                        val explicitLang = readSourceAudioLanguage(src)
+                            ?: defaultLangCode.takeIf { it.isNotBlank() }?.let { MovieAudioLanguage(it, defaultLangLabel) }
                         out.add(RawMovieStream(
                             streamUrl = srcUrl,
-                            referer = "https://videasy.net/",
-                            origin = "https://videasy.net",
+                            referer = "https://player.videasy.net/",
+                            origin = "https://player.videasy.net",
                             isHls = isHls,
                             qualityLabel = "${quality} Videasy[$server]",
                             captionVttUrl = captionVtt,
                             qualityScore = score,
-                            audioLanguage = readSourceAudioLanguage(src)
+                            audioLanguage = explicitLang
                         ))
                     }
                     out
@@ -1057,13 +1157,14 @@ object VidLinkRawMovieStreamer {
         parsed: ParsedTrackMeta
     ): List<RawMovieStream> = coroutineScope {
         val type = if (parsed.isSeries) "tv" else "movie"
-        val servers = listOf("dcloud", "tik", "ipcloud", "v6")
+        val servers = listOf("dcloud", "tik", "ipcloud", "v6:Hindi", "v6")
         servers.map { server ->
             async(Dispatchers.IO) {
                 runCatching {
                     val out = mutableListOf<RawMovieStream>()
+                    val encServer = URLEncoder.encode(server, "UTF-8")
                     val url = buildString {
-                        append("https://core.vidzee.wtf/streams/$type/$tmdbId?s=$server&e=0")
+                        append("https://core.vidzee.wtf/streams/$type/$tmdbId?s=$encServer&e=0")
                         if (parsed.isSeries) append("&season=${parsed.season}&episode=${parsed.episode}")
                     }
                     val body = httpGet(
@@ -1077,6 +1178,7 @@ object VidLinkRawMovieStreamer {
                     val root = runCatching { JSONObject(body) }.getOrNull()
                         ?: return@runCatching emptyList<RawMovieStream>()
                     val d = root.optJSONObject("d") ?: root
+                    val defaultServerLang = if (server.contains("Hindi", ignoreCase = true)) MovieAudioLanguage("hi", "Hindi") else null
                     val directUrl = d.optString("url").trim().takeIf { it.startsWith("http") }
                     if (directUrl != null) {
                         val isHls = directUrl.contains(".m3u8", ignoreCase = true)
@@ -1087,7 +1189,7 @@ object VidLinkRawMovieStreamer {
                             isHls = isHls,
                             qualityLabel = "Auto VidZee[$server]",
                             qualityScore = Int.MAX_VALUE,
-                            audioLanguage = readSourceAudioLanguage(d)
+                            audioLanguage = readSourceAudioLanguage(d) ?: defaultServerLang
                         ))
                     }
                     val sources = d.optJSONArray("sources") ?: root.optJSONArray("sources")
@@ -1104,7 +1206,7 @@ object VidLinkRawMovieStreamer {
                                 isHls = isHls,
                                 qualityLabel = "${quality.ifBlank { "Auto" }} VidZee[$server]",
                                 qualityScore = qualityHeight(quality) ?: Int.MAX_VALUE,
-                                audioLanguage = readSourceAudioLanguage(s)
+                                audioLanguage = readSourceAudioLanguage(s) ?: defaultServerLang
                             ))
                         }
                     }
@@ -1112,6 +1214,238 @@ object VidLinkRawMovieStreamer {
                 }.getOrDefault(emptyList())
             }
         }.awaitAll().flatten()
+    }
+
+    /**
+     * VixSrc Direct Master HLS Extractor (`vixsrc.to`).
+     */
+    private fun extractVixsrcCandidates(tmdbId: String, parsed: ParsedTrackMeta): List<RawMovieStream> {
+        val pageUrl = if (parsed.isSeries) {
+            "https://vixsrc.to/tv/$tmdbId/${parsed.season}/${parsed.episode}"
+        } else {
+            "https://vixsrc.to/movie/$tmdbId"
+        }
+        val html = httpGet(
+            url = pageUrl,
+            timeoutMs = 7000,
+            extraHeaders = mapOf("Referer" to "https://vixsrc.to/")
+        ) ?: return emptyList()
+        val urlMatch = Regex("""url\s*:\s*['"](https://[^'"]+playlist[^'"]*)['"]""", RegexOption.IGNORE_CASE).find(html)
+            ?: return emptyList()
+        val baseUrl = urlMatch.groupValues[1]
+        val token = Regex("""['"]?token['"]?\s*:\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+        val expires = Regex("""['"]?expires['"]?\s*:\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        val qs = buildList {
+            add("h=1")
+            if (!token.isNullOrBlank()) add("token=${URLEncoder.encode(token, "UTF-8")}")
+            if (!expires.isNullOrBlank()) add("expires=${URLEncoder.encode(expires, "UTF-8")}")
+        }.joinToString("&")
+        return listOf(
+            RawMovieStream(
+                streamUrl = "$baseUrl$sep$qs",
+                referer = "https://vixsrc.to/",
+                origin = "https://vixsrc.to",
+                isHls = true,
+                qualityLabel = "VixSrc Master HLS",
+                qualityScore = Int.MAX_VALUE,
+                keepExplicitHeaders = true
+            )
+        )
+    }
+
+    /**
+     * Hexa / Flixer Dual-Domain Extractor (`flixer.sh` + `hexa.su`).
+     */
+    private fun extractHexaCandidates(tmdbId: String, parsed: ParsedTrackMeta): List<RawMovieStream> {
+        val encBody = httpGet("https://enc-dec.app/api/enc-hexa", timeoutMs = 5000) ?: return emptyList()
+        val encRoot = runCatching { JSONObject(encBody) }.getOrNull() ?: return emptyList()
+        val resVal = encRoot.opt("result")
+        val token = (resVal as? JSONObject)?.optString("token")?.ifBlank { null }
+            ?: (resVal as? String)?.ifBlank { null }
+            ?: return emptyList()
+        val key = (resVal as? JSONObject)?.optString("key").orEmpty()
+        val hosts = listOf("https://theemoviedb.flixer.sh" to "https://flixer.su/", "https://theemoviedb.hexa.su" to "https://hexa.su/")
+        var encText: String? = null
+        var usedRef = "https://flixer.su/"
+        for ((api, ref) in hosts) {
+            val apiUrl = if (parsed.isSeries) {
+                "$api/api/tmdb/tv/$tmdbId/season/${parsed.season}/episode/${parsed.episode}/images"
+            } else {
+                "$api/api/tmdb/movie/$tmdbId/images"
+            }
+            val txt = httpGet(apiUrl, timeoutMs = 5500, extraHeaders = mapOf("X-Api-Key" to token, "Referer" to ref))
+            if (!txt.isNullOrBlank() && txt.length > 10) {
+                encText = txt
+                usedRef = ref
+                break
+            }
+        }
+        val payload = encText ?: return emptyList()
+        val decBody = httpPost(
+            url = "https://enc-dec.app/api/dec-hexa",
+            jsonBody = """{"text":${JSONObject.quote(payload)},"key":${JSONObject.quote(key)}}""",
+            timeoutMs = 6000
+        ) ?: return emptyList()
+        val decRoot = runCatching { JSONObject(decBody) }.getOrNull() ?: return emptyList()
+        val sources = decRoot.optJSONObject("result")?.optJSONArray("sources")
+            ?: decRoot.optJSONArray("sources")
+            ?: return emptyList()
+        val out = mutableListOf<RawMovieStream>()
+        for (i in 0 until sources.length()) {
+            val s = sources.optJSONObject(i) ?: continue
+            val rawUrl = s.optString("url").ifBlank { s.optString("file") }.trim().takeIf { it.startsWith("http") } ?: continue
+            val qLabel = s.optString("quality").ifBlank { s.optString("server").ifBlank { "1080p" } }
+            val isHls = rawUrl.contains(".m3u8", ignoreCase = true)
+            out.add(
+                RawMovieStream(
+                    streamUrl = rawUrl,
+                    referer = usedRef,
+                    origin = usedRef.removeSuffix("/"),
+                    isHls = isHls,
+                    qualityLabel = "$qLabel Hexa",
+                    qualityScore = qualityHeight(qLabel) ?: Int.MAX_VALUE,
+                    audioLanguage = readSourceAudioLanguage(s, s.optString("server")),
+                    keepExplicitHeaders = !shouldStripReferer(rawUrl)
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * yFlix / 1Movies Deep-Catalog Extractor (`enc-dec.app/db/flix`).
+     */
+    private fun extractYflixCandidates(tmdbId: String, imdbId: String, parsed: ParsedTrackMeta): List<RawMovieStream> {
+        val idParam = if (tmdbId.isNotBlank()) "tmdb_id=${URLEncoder.encode(tmdbId, "UTF-8")}"
+            else "imdb_id=${URLEncoder.encode(imdbId, "UTF-8")}"
+        val type = if (parsed.isSeries) "tv" else "movie"
+        val dbBody = httpGet("https://enc-dec.app/db/flix/find?$idParam&type=$type", timeoutMs = 6000) ?: return emptyList()
+        val entry = runCatching {
+            val trimmed = dbBody.trim()
+            if (trimmed.startsWith("[")) org.json.JSONArray(trimmed).optJSONObject(0)
+            else {
+                val obj = JSONObject(trimmed)
+                val res = obj.opt("result")
+                (res as? org.json.JSONArray)?.optJSONObject(0) ?: (res as? JSONObject) ?: obj
+            }
+        }.getOrNull() ?: return emptyList()
+        val episodesObj = entry.optJSONObject("episodes") ?: return emptyList()
+        val eid = run {
+            val seasonKey = if (parsed.isSeries) parsed.season.toString() else "1"
+            val epKey = if (parsed.isSeries) parsed.episode.toString() else "1"
+            val sObj = episodesObj.optJSONObject(seasonKey)
+                ?: episodesObj.keys().asSequence().firstOrNull()?.let { episodesObj.optJSONObject(it) }
+                ?: return@run ""
+            val eRaw = sObj.opt(epKey)
+                ?: sObj.keys().asSequence().firstOrNull()?.let { sObj.opt(it) }
+            when (eRaw) {
+                is String -> eRaw
+                is JSONObject -> eRaw.optString("eid").ifBlank { eRaw.optString("id") }
+                else -> ""
+            }
+        }.trim()
+        if (eid.isBlank()) return emptyList()
+        val encEidBody = httpGet("https://enc-dec.app/api/enc-movies-flix?text=${URLEncoder.encode(eid, "UTF-8")}", timeoutMs = 4500)
+            ?: return emptyList()
+        val encEid = runCatching { JSONObject(encEidBody).optString("result") }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: return emptyList()
+        val linksJsonStr = httpGet(
+            url = "https://yflix.to/ajax/links/list?eid=${URLEncoder.encode(eid, "UTF-8")}&_=${URLEncoder.encode(encEid, "UTF-8")}",
+            timeoutMs = 5500,
+            extraHeaders = mapOf("Referer" to "https://yflix.to/")
+        ) ?: return emptyList()
+        val linksHtml = runCatching { JSONObject(linksJsonStr).optString("result") }.getOrNull().orEmpty()
+        val lids = Regex("""data-lid="([^"]+)"""").findAll(linksHtml).map { it.groupValues[1] }.take(2).toList()
+        val out = mutableListOf<RawMovieStream>()
+        for (lid in lids) {
+            val encLidBody = httpGet("https://enc-dec.app/api/enc-movies-flix?text=${URLEncoder.encode(lid, "UTF-8")}", timeoutMs = 4500) ?: continue
+            val encLid = runCatching { JSONObject(encLidBody).optString("result") }.getOrNull()?.takeIf { it.isNotBlank() } ?: continue
+            val viewBody = httpGet(
+                url = "https://yflix.to/ajax/links/view?id=${URLEncoder.encode(lid, "UTF-8")}&_=${URLEncoder.encode(encLid, "UTF-8")}",
+                timeoutMs = 5500,
+                extraHeaders = mapOf("Referer" to "https://yflix.to/")
+            ) ?: continue
+            val encEmbed = runCatching { JSONObject(viewBody).optString("result") }.getOrNull()?.takeIf { it.isNotBlank() } ?: continue
+            val decBody = httpPost("https://enc-dec.app/api/dec-movies-flix", """{"text":${JSONObject.quote(encEmbed)}}""", timeoutMs = 5500) ?: continue
+            val decRes = runCatching { JSONObject(decBody).optJSONObject("result") }.getOrNull() ?: continue
+            val streamUrl = decRes.optString("url").ifBlank {
+                decRes.optJSONArray("sources")?.optJSONObject(0)?.let { it.optString("url").ifBlank { it.optString("file") } }.orEmpty()
+            }.trim()
+            if (streamUrl.startsWith("http")) {
+                val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
+                val isMp4 = streamUrl.contains(".mp4", ignoreCase = true)
+                if (isHls || isMp4) {
+                    out.add(
+                        RawMovieStream(
+                            streamUrl = streamUrl,
+                            referer = "https://yflix.to/",
+                            origin = "https://yflix.to",
+                            isHls = isHls,
+                            qualityLabel = "1080p yFlix",
+                            qualityScore = 1080,
+                            keepExplicitHeaders = true
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * DahmerMovies Open-Directory Raw MP4/MKV Index (`a.111477.xyz`).
+     */
+    private fun extractDahmerCandidates(
+        title: String,
+        year: String,
+        parsed: ParsedTrackMeta
+    ): List<RawMovieStream> {
+        val cleanTitle = title.replace(":", "").trim()
+        if (cleanTitle.isBlank()) return emptyList()
+        val folderUrl = if (parsed.isSeries) {
+            "https://a.111477.xyz/tvs/${URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")}/Season%20${parsed.season}/"
+        } else if (year.isNotBlank()) {
+            "https://a.111477.xyz/movies/${URLEncoder.encode("$cleanTitle ($year)", "UTF-8").replace("+", "%20")}/"
+        } else {
+            return emptyList()
+        }
+        val html = httpGet(folderUrl, timeoutMs = 7000) ?: return emptyList()
+        val epRegex = if (parsed.isSeries) {
+            Regex("""(?i)s0*${parsed.season}e0*${parsed.episode}\b|${parsed.season}x0*${parsed.episode}\b""")
+        } else null
+        val hrefRegex = Regex("""href="([^"]+\.(?:mp4|mkv|webm))"""", RegexOption.IGNORE_CASE)
+        val out = mutableListOf<RawMovieStream>()
+        for (match in hrefRegex.findAll(html)) {
+            val href = match.groupValues[1]
+            val decodedName = runCatching {
+                java.net.URLDecoder.decode(href.substringAfterLast('/'), "UTF-8")
+            }.getOrDefault(href.substringAfterLast('/'))
+            if (epRegex != null && !epRegex.containsMatchIn(decodedName)) continue
+            val absUrl = runCatching { URL(URL(folderUrl), href).toString() }.getOrNull() ?: continue
+            val score = qualityHeight(decodedName) ?: 1080
+            val isMkv = decodedName.endsWith(".mkv", ignoreCase = true)
+            val isHevc = Regex("""(?i)\b(h265|x265|hevc)\b""").containsMatchIn(decodedName)
+            val label = buildString {
+                append("${score}p")
+                if (isHevc) append(" HEVC")
+                if (isMkv) append(" MKV")
+                append(" Dahmer")
+            }
+            out.add(
+                RawMovieStream(
+                    streamUrl = absUrl,
+                    referer = "https://a.111477.xyz/",
+                    origin = "https://a.111477.xyz",
+                    isHls = false,
+                    qualityLabel = label,
+                    qualityScore = score,
+                    audioLanguage = normalizeKnownAudioLanguage(decodedName),
+                    keepExplicitHeaders = true
+                )
+            )
+        }
+        return out
     }
 
     /**
@@ -1203,12 +1537,19 @@ object VidLinkRawMovieStreamer {
         val out = mutableListOf<RawMovieStream>()
         val audioLanguage = readSourceAudioLanguage(streamObj)
 
+        val topHeadersObj = streamObj.optJSONObject("headers")
+        val topReferer = topHeadersObj?.optString("referer")?.ifBlank { topHeadersObj.optString("Referer") }?.trim()
+            ?.takeIf { it.startsWith("http") }
+        val topOrigin = topHeadersObj?.optString("origin")?.ifBlank { topHeadersObj.optString("Origin") }?.trim()
+            ?.takeIf { it.startsWith("http") }
+
         val qualities = streamObj.optJSONObject("qualities")
         if (qualities != null) {
             val keys = qualities.keys()
             while (keys.hasNext()) {
                 val qKey = keys.next()
                 val qVal = qualities.opt(qKey)
+                val qObj = qVal as? JSONObject
                 val rawUrl = when (qVal) {
                     is String -> qVal
                     is JSONObject -> qVal.optString("url")
@@ -1218,18 +1559,27 @@ object VidLinkRawMovieStreamer {
                 if (rawUrl.contains("b164fbfb4347792950bdfbfb563d39d9") || rawUrl.contains("/notice.mp4")) continue
                 val isM3u8 = rawUrl.contains(".m3u8", ignoreCase = true)
                 val baseScore = qualityHeight(qKey) ?: Int.MAX_VALUE
-                val noRef = shouldStripReferer(rawUrl)
-                val label = if (qKey.contains("p", ignoreCase = true)) "$qKey Raw" else "${qKey}p Raw"
+                val qHeaders = qObj?.optJSONObject("headers")
+                val qRef = qHeaders?.optString("referer")?.ifBlank { qHeaders.optString("Referer") }?.trim()
+                    ?.takeIf { it.startsWith("http") } ?: topReferer
+                val qOrig = qHeaders?.optString("origin")?.ifBlank { qHeaders.optString("Origin") }?.trim()
+                    ?.takeIf { it.startsWith("http") } ?: topOrigin
+                val hasExplicit = !qRef.isNullOrBlank() || !qOrig.isNullOrBlank()
+                val noRef = !hasExplicit && shouldStripReferer(rawUrl)
+                val codecTag = qObj?.optString("codecName")?.takeIf { it.equals("hevc", true) || it.equals("h265", true) }
+                val baseLabel = if (qKey.contains("p", ignoreCase = true)) "$qKey Raw" else "${qKey}p Raw"
+                val label = if (codecTag != null) "$baseLabel (HEVC)" else baseLabel
                 out.add(
                     RawMovieStream(
                         streamUrl = rawUrl,
-                        referer = if (noRef) null else "https://vidlink.pro/",
-                        origin = if (noRef) null else "https://vidlink.pro",
+                        referer = if (hasExplicit) qRef else if (noRef) null else "https://vidlink.pro/",
+                        origin = if (hasExplicit) qOrig else if (noRef) null else "https://vidlink.pro",
                         isHls = isM3u8,
                         qualityLabel = label,
                         captionVttUrl = captionVtt,
                         qualityScore = baseScore,
-                        audioLanguage = (qVal as? JSONObject)?.let { readSourceAudioLanguage(it) } ?: audioLanguage
+                        audioLanguage = qObj?.let { readSourceAudioLanguage(it) } ?: audioLanguage,
+                        keepExplicitHeaders = hasExplicit
                     )
                 )
             }
@@ -1237,20 +1587,22 @@ object VidLinkRawMovieStreamer {
 
         val playlistUrl = streamObj.optString("playlist").trim().takeIf { it.startsWith("http") }
         if (!playlistUrl.isNullOrBlank()) {
-            val noRef = shouldStripReferer(playlistUrl)
+            val hasExplicit = !topReferer.isNullOrBlank() || !topOrigin.isNullOrBlank()
+            val noRef = !hasExplicit && shouldStripReferer(playlistUrl)
             val isHls = playlistUrl.contains(".m3u8", ignoreCase = true) ||
                 declaredType == "hls" ||
                 !playlistUrl.contains(".mp4", ignoreCase = true)
             out.add(
                 RawMovieStream(
                     streamUrl = playlistUrl,
-                    referer = if (noRef) null else "https://vidlink.pro/",
-                    origin = if (noRef) null else "https://vidlink.pro",
+                    referer = if (hasExplicit) topReferer else if (noRef) null else "https://vidlink.pro/",
+                    origin = if (hasExplicit) topOrigin else if (noRef) null else "https://vidlink.pro",
                     isHls = isHls,
                     qualityLabel = "Auto Master HLS",
                     captionVttUrl = captionVtt,
                     qualityScore = Int.MAX_VALUE,
-                    audioLanguage = audioLanguage
+                    audioLanguage = audioLanguage,
+                    keepExplicitHeaders = hasExplicit
                 )
             )
         }
@@ -1263,7 +1615,7 @@ object VidLinkRawMovieStreamer {
      * on HTTP 403/429 (from original.zip/app/api/proxy/route.ts), and detects #EXTM3U HLS vs progressive MP4.
      */
     private fun probeAndNormalizeCandidate(candidate: RawMovieStream): RawMovieStream? {
-        val stripRef = shouldStripReferer(candidate.streamUrl)
+        val stripRef = !candidate.keepExplicitHeaders && shouldStripReferer(candidate.streamUrl)
         val initialRef = if (stripRef) null else candidate.referer
         val initialOrig = if (stripRef) null else candidate.origin
 
@@ -1276,7 +1628,7 @@ object VidLinkRawMovieStreamer {
             )
         }
 
-        if (initialRef != null && (firstTry == null || firstTry.first == 403 || firstTry.first == 429)) {
+        if (initialRef != null && !candidate.keepExplicitHeaders && (firstTry == null || firstTry.first == 403 || firstTry.first == 429)) {
             val secondTry = executeStreamProbeRequest(candidate.streamUrl, referer = null, origin = null)
             if (secondTry != null && secondTry.first in 200..299) {
                 return candidate.copy(

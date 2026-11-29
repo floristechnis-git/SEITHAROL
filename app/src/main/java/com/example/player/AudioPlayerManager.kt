@@ -405,8 +405,11 @@ class AudioPlayerManager(
     }
 
     var isAutoplayEnabled: Boolean = true
+    var autoplayFallbackSuggestionsProvider: ((Track) -> List<Track>)? = null
     private var isFetchingAutoplay = false
     private var pendingAutoplayAdvanceTrackId: String? = null
+    @Volatile
+    private var pendingInitialVideoZeroAlignTrackId: String? = null
 
     private val _activePreviewTrackId = MutableStateFlow<String?>(null)
     val activePreviewTrackId: StateFlow<String?> = _activePreviewTrackId.asStateFlow()
@@ -686,42 +689,13 @@ class AudioPlayerManager(
                 maxHeight = movieQualityCap
             )
             if (movieStream == null) {
-                // Fallback for rare/classic/indie movies (e.g. "The Enchanted Mountain") missing on VidLink/Videasy/VidZee/VidSrc:
-                // search YouTube for a full-length playable video stream before failing.
-                if (track.preferredAudioLanguage.isBlank()) {
-                    val cleanTitle = track.title.substringBefore(" • ").trim()
-                    val ytMovieCand = runCatching {
-                        InnerTubeStreamExtractor.searchAllYoutubeVideos("$cleanTitle full movie", limit = 6)
-                            .firstOrNull { it.videoId.length == 11 && (it.durationSeconds >= 1200 || it.durationSeconds == 0) }
-                            ?: InnerTubeStreamExtractor.searchAllYoutubeVideos("$cleanTitle movie", limit = 5)
-                                .firstOrNull { it.videoId.length == 11 }
-                    }.getOrNull()
-                    if (ytMovieCand != null) {
-                        val ytStream = InnerTubeStreamExtractor.resolveRawVideoStreamById(
-                            videoId = ytMovieCand.videoId
-                        ).getOrNull()
-                        if (!ytStream.isNullOrBlank()) {
-                            return ResolvedStream(
-                                videoId = ytMovieCand.videoId,
-                                streamUrl = ytStream,
-                                itag = 18,
-                                codec = "MP4",
-                                bitrate = "YT Movie Fallback",
-                                expiresAtMs = System.currentTimeMillis() + 5 * 60 * 60 * 1000L,
-                                isLocal = false,
-                                resolvedBy = "YouTube Movie Fallback",
-                                latencyMs = 0
-                            )
-                        }
-                    }
-                }
                 throw IllegalStateException(
                     if (track.preferredAudioLanguage.isBlank()) {
-                        "Unable to extract raw movie stream for '${track.title}'"
+                        "No direct playable stream found for '${track.title}'."
                     } else {
                         val language = com.seitharol.data.resolver.VidLinkRawMovieStreamer
                             .audioLanguageLabel(track.preferredAudioLanguage)
-                        "No playable $language audio source was found for '${track.title}'"
+                        "No playable $language audio source was found for '${track.title}'."
                     }
                 )
             }
@@ -1578,10 +1552,12 @@ class AudioPlayerManager(
 
             // Consume any pending user seek that occurred while the stream was still resolving
             val effectiveStartPos = pendingSeekPositionMs?.also { pendingSeekPositionMs = null } ?: startPositionMs
+            val isVideoTrackOrMode = track.isVideoTrack || _state.value.isVideoMode
+            pendingInitialVideoZeroAlignTrackId = if (isVideoTrackOrMode && effectiveStartPos <= 0L) track.id else null
 
             _state.value = _state.value.copy(
                 currentTrack = track,
-                currentPositionMs = if (effectiveStartPos > 0L) effectiveStartPos else _state.value.currentPositionMs,
+                currentPositionMs = effectiveStartPos.coerceAtLeast(0L),
                 isBuffering = true,
                 isEnded = false
             )
@@ -1749,15 +1725,13 @@ class AudioPlayerManager(
                     } else {
                         movieSourceFactory.createMediaSource(mediaItem)
                     }
-                    if (effectiveStartPos > 0L) {
-                        player.setMediaSource(movieSource, effectiveStartPos)
-                    } else {
-                        player.setMediaSource(movieSource)
-                    }
+                    // Always pass explicit start position (including 0L) so HLS playlists without VOD ENDLIST
+                    // start cleanly from 0:00 instead of jumping into a mid-stream window.
+                    player.setMediaSource(movieSource, effectiveStartPos.coerceAtLeast(0L))
                 } else if (effectiveStartPos > 0L) {
                     player.setMediaItem(mediaItem, effectiveStartPos)
                 } else {
-                    player.setMediaItem(mediaItem)
+                    player.setMediaItem(mediaItem, 0L)
                 }
             }
             player.playWhenReady = userRequestedPlay
@@ -1984,10 +1958,6 @@ class AudioPlayerManager(
         bufferingWatchdogJob?.cancel()
         val validIndex = startIndex.coerceIn(0, tracks.lastIndex)
         val targetTrack = tracks[validIndex]
-        val isLocalOnlyQueue = tracks.isNotEmpty() && tracks.all { it.isLocalOnlyTrack }
-        if (isLocalOnlyQueue || resolverEngine.isOfflineMode.value) {
-            isAutoplayEnabled = false
-        }
         com.seitharol.player.AudioPlayerManager.stopActivePreviewIfAny()
         if (exoPlayer?.currentMediaItem?.mediaId != targetTrack.id) {
             positionJob?.cancel()
@@ -2059,9 +2029,6 @@ class AudioPlayerManager(
                 p?.clearMediaItems()
                 stopVideoPlayer()
             }
-        }
-        if (track.isLocalOnlyTrack || resolverEngine.isOfflineMode.value) {
-            isAutoplayEnabled = false
         }
         recordSessionPlayed(track)
         _state.value = _state.value.copy(
@@ -2519,7 +2486,11 @@ class AudioPlayerManager(
                                 shuffle = _state.value.isShuffle,
                                 repeat = _state.value.repeatMode.ordinal
                             )
-                            activeSponsorSegments = musicRepository.getSponsorSegments(resolvedLocalTrack.id)
+                            activeSponsorSegments = if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(resolvedLocalTrack)) {
+                                emptyList()
+                            } else {
+                                musicRepository.getSponsorSegments(resolvedLocalTrack.id)
+                            }
                             musicRepository.recordPlayHistory(resolvedLocalTrack)
                         }
                     }
@@ -3419,6 +3390,54 @@ class AudioPlayerManager(
         }
     }
 
+    private fun resolveFallbackRecommendationTrack(seedOnline: Track, isCurrentVideo: Boolean): Track? {
+        val cachedCandidates = autoplayFallbackSuggestionsProvider?.invoke(seedOnline)
+            .orEmpty()
+            .filter { cand ->
+                cand.id != seedOnline.id &&
+                    !cand.isLocalOnlyTrack &&
+                    _state.value.queue.none { it.id == cand.id } &&
+                    cand.id !in sessionPlayedIds
+            }
+        val preferredCached = cachedCandidates.firstOrNull { cand ->
+            if (isCurrentVideo) cand.isVideoTrack else !cand.isVideoTrack
+        } ?: cachedCandidates.firstOrNull()
+        if (preferredCached != null) return preferredCached
+
+        return runCatching {
+            if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(seedOnline)) {
+                kotlinx.coroutines.runBlocking {
+                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.fetchTrendingMovieSuggestions(limit = 8)
+                }.firstOrNull { cand ->
+                    cand.id != seedOnline.id &&
+                        _state.value.queue.none { it.id == cand.id } &&
+                        cand.id !in sessionPlayedIds
+                }
+            } else {
+                val query = "${seedOnline.title} ${seedOnline.artist}".trim().ifBlank { "trending music" }
+                val searched = InnerTubeStreamExtractor.searchAllYoutubeVideos(query, limit = 8)
+                searched.firstOrNull { item ->
+                    item.videoId.length == 11 &&
+                        item.videoId != seedOnline.id &&
+                        _state.value.queue.none { it.id == item.videoId } &&
+                        item.videoId !in sessionPlayedIds
+                }?.let { item ->
+                    Track(
+                        id = item.videoId,
+                        title = item.title,
+                        artist = item.channelName.ifBlank { seedOnline.artist },
+                        album = if (isCurrentVideo) "YouTube Video" else "YouTube Music",
+                        durationMs = item.durationSeconds * 1000L,
+                        artUrl = item.thumbnailUrl,
+                        genre = if (isCurrentVideo) "YouTube Video" else "Music",
+                        itag = if (isCurrentVideo) 18 else 251,
+                        codec = if (isCurrentVideo) "MP4" else "Opus"
+                    )
+                }
+            }
+        }.getOrNull()
+    }
+
     private fun prefetchAutoplayRecommendation() {
         if (isFetchingAutoplay || resolverEngine.isOfflineMode.value || !isAutoplayEnabled || _state.value.repeatMode == RepeatMode.ONE) return
         val current = _state.value.currentTrack ?: return
@@ -3471,8 +3490,8 @@ class AudioPlayerManager(
                 } ?: recommendations.firstOrNull { rec ->
                     _state.value.queue.none { it.id == rec.id }
                 }
-                if (nextRec != null && isAutoplayEnabled) {
-                    val newTrack = Track(
+                val newTrack = if (nextRec != null) {
+                    Track(
                         id = nextRec.id,
                         title = nextRec.title,
                         artist = nextRec.artist,
@@ -3485,7 +3504,13 @@ class AudioPlayerManager(
                         itag = if (isCurrentVideo) 18 else 251,
                         codec = if (isCurrentVideo) "MP4" else "Opus"
                     )
-                    musicRepository.insertTrack(newTrack)
+                } else {
+                    resolveFallbackRecommendationTrack(seedOnline, isCurrentVideo)
+                }
+                if (newTrack != null && isAutoplayEnabled) {
+                    if (!com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(newTrack)) {
+                        musicRepository.insertTrack(newTrack)
+                    }
                     withContext(Dispatchers.Main) {
                         if (isAutoplayEnabled && _state.value.repeatMode != RepeatMode.ONE) {
                             addToQueue(newTrack)
@@ -3539,6 +3564,7 @@ class AudioPlayerManager(
             return
         }
         isFetchingAutoplay = true
+        _state.value = _state.value.copy(isBuffering = true, isEnded = false)
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 val isCurrentVideo = _state.value.isVideoMode || seedOnline.isVideoTrack || (_state.value.queue.isNotEmpty() && _state.value.queue.all { it.isVideoTrack })
@@ -3564,13 +3590,15 @@ class AudioPlayerManager(
                     thumbnailUrl = seedOnline.artUrl,
                     source = if (isCurrentVideo) "YOUTUBE_VIDEO" else "YOUTUBE"
                 )
-                val recommendations = QueueRecommendationEngine.fetchRelevantRecommendations(
-                    currentTrack = seedMeta,
-                    queueTracks = queueMeta,
-                    limit = 8,
-                    additionalExcludedIds = sessionPlayedIds.toSet(),
-                    additionalExcludedSignatures = sessionPlayedSignatures.toSet()
-                )
+                val recommendations = runCatching {
+                    QueueRecommendationEngine.fetchRelevantRecommendations(
+                        currentTrack = seedMeta,
+                        queueTracks = queueMeta,
+                        limit = 8,
+                        additionalExcludedIds = sessionPlayedIds.toSet(),
+                        additionalExcludedSignatures = sessionPlayedSignatures.toSet()
+                    )
+                }.getOrDefault(emptyList())
                 val nextRec = recommendations.firstOrNull { rec ->
                     val recIsVideo = rec.source.equals("YOUTUBE_VIDEO", ignoreCase = true) ||
                         rec.album.equals("YouTube Video", ignoreCase = true) ||
@@ -3581,8 +3609,8 @@ class AudioPlayerManager(
                 } ?: recommendations.firstOrNull { rec ->
                     _state.value.queue.none { it.id == rec.id }
                 }
-                if (nextRec != null && isAutoplayEnabled) {
-                    val newTrack = Track(
+                val newTrack = if (nextRec != null) {
+                    Track(
                         id = nextRec.id,
                         title = nextRec.title,
                         artist = nextRec.artist,
@@ -3595,11 +3623,19 @@ class AudioPlayerManager(
                         itag = if (isCurrentVideo) 18 else 251,
                         codec = if (isCurrentVideo) "MP4" else "Opus"
                     )
-                    musicRepository.insertTrack(newTrack)
+                } else {
+                    resolveFallbackRecommendationTrack(seedOnline, isCurrentVideo)
+                }
+                if (newTrack != null && isAutoplayEnabled) {
+                    if (!com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(newTrack)) {
+                        runCatching { musicRepository.insertTrack(newTrack) }
+                    }
                     withContext(Dispatchers.Main) {
                         if (isAutoplayEnabled) {
                             addToQueue(newTrack)
                             next()
+                        } else {
+                            markTrackEndedForReplay()
                         }
                     }
                 } else {
@@ -3860,7 +3896,11 @@ class AudioPlayerManager(
                 return
             }
 
-            val targetPlayer = exoPlayer ?: return
+            val targetPlayer = if (activeVideoUsesSplitPlayer && videoExoPlayer != null) {
+                videoExoPlayer!!
+            } else {
+                exoPlayer ?: return
+            }
             runCatching {
                 if (targetPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
                     targetPlayer.trackSelectionParameters = targetPlayer.trackSelectionParameters
@@ -3875,8 +3915,6 @@ class AudioPlayerManager(
             // ExoPlayerImpl.setVideoTextureView() unconditionally calls removeSurfaceCallbacks() and creates
             // a new Surface(surfaceTexture), which tears down MediaCodec's output surface on every recomposition!
             if (attachedTextureView === textureView && attachedTexturePlayer === targetPlayer) {
-                // Avoid tearing down an already-bound healthy TextureView during fullscreen rotation or recomposition,
-                // which stalls MediaCodec into a frozen frame while audio keeps playing.
                 if (!forceRebind || (textureView.isAvailable && _state.value.isVideoFrameRendered)) {
                     val detectedRatio = computeVideoAspectRatio(targetPlayer.videoSize)
                     if (detectedRatio != null && _state.value.videoAspectRatio != detectedRatio) {
@@ -3886,9 +3924,6 @@ class AudioPlayerManager(
                 }
             }
 
-            if (forceRebind && attachedTexturePlayer != null && attachedTextureView != null && attachedTextureView !== textureView) {
-                runCatching { attachedTexturePlayer?.clearVideoTextureView(attachedTextureView) }
-            }
             if (attachedTexturePlayer != null && attachedTextureView != null && attachedTextureView !== textureView) {
                 runCatching { attachedTexturePlayer?.clearVideoTextureView(attachedTextureView) }
             }
@@ -3896,6 +3931,25 @@ class AudioPlayerManager(
             attachedTexturePlayer = targetPlayer
             _state.value = _state.value.copy(isVideoFrameRendered = false)
             targetPlayer.setVideoTextureView(textureView)
+
+            // If this is the initial surface attachment right as playback starts from 0:00, rewind up to 5s
+            // so slow navigation/decoder warmup never cuts off the opening scene.
+            val currentId = _state.value.currentTrack?.id
+            if (currentId != null &&
+                pendingInitialVideoZeroAlignTrackId == currentId &&
+                textureView.isAvailable
+            ) {
+                pendingInitialVideoZeroAlignTrackId = null
+                val audioPos = exoPlayer?.currentPosition ?: 0L
+                val vidPos = targetPlayer.currentPosition
+                if (audioPos in 1L..6_000L || vidPos in 1L..6_000L) {
+                    runCatching { exoPlayer?.seekTo(0L) }
+                    if (activeVideoUsesSplitPlayer) {
+                        runCatching { targetPlayer.seekTo(0L) }
+                    }
+                }
+            }
+
             // Nudge decoder when attaching a new TextureView in STATE_READY so paused/switching video never shows a black screen
             runCatching {
                 if (targetPlayer.playbackState == Player.STATE_READY && !targetPlayer.isPlaying) {

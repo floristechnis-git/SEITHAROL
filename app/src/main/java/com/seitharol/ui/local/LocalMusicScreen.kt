@@ -231,11 +231,12 @@ fun LocalMusicScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(top = 8.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -273,6 +274,7 @@ fun LocalMusicScreen(
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 10.dp)
@@ -305,6 +307,7 @@ fun LocalMusicScreen(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
                     .padding(bottom = 12.dp)
             ) {
                 Row(
@@ -409,12 +412,14 @@ fun LocalMusicScreen(
                     it.isNotBlank() && !it.equals("MP4 Video", true)
                 }?.let { " • $it" }.orEmpty()
 
+                val itemShape = if (isVideoItem) RoundedCornerShape(0.dp) else RoundedCornerShape(14.dp)
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = itemShape,
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
-                        .then(if (isVideoItem) Modifier.fillMaxWidth(0.98f) else Modifier.fillMaxWidth())
-                        .clip(RoundedCornerShape(14.dp))
+                        .fillMaxWidth()
+                        .then(if (!isVideoItem) Modifier.padding(horizontal = 16.dp) else Modifier)
+                        .clip(itemShape)
                         .clickable {
                             if (onPlayLocalQueue != null) {
                                 onPlayLocalQueue(orderedDisplayedTracks, index)
@@ -424,7 +429,7 @@ fun LocalMusicScreen(
                         }
                 ) {
                     if (isVideoItem) {
-                        // Stacked 16:9 Video Frame for local MP4s with full-width 2-line title and Like + 3-dot below second line
+                        // Edge-to-edge 16:9 Video Frame for local MP4s with full-width 2-line title and Like + 3-dot below second line
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -434,7 +439,7 @@ fun LocalMusicScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(0.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -480,7 +485,7 @@ fun LocalMusicScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Text(
                                     text = track.title,

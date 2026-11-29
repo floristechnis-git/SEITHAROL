@@ -503,10 +503,21 @@ object OuterTuneResolvingDataSource {
             !rawUri.contains("youtu.be/")
         ) {
             val extraHeaders = resolveClientHeadersForUrl(rawUri)
+            val recordedMovieHeaders = com.seitharol.data.resolver.VidLinkRawMovieStreamer.getRecordedStreamHeaders(rawUri)
             val mergedHeaders = HashMap<String, String>(dataSpec.httpRequestHeaders)
-            mergedHeaders.remove("Origin")
-            mergedHeaders.remove("Referer")
-            mergedHeaders.putAll(extraHeaders)
+            val hasExplicitCallerReferer = !mergedHeaders["Referer"].isNullOrBlank() ||
+                !mergedHeaders["referer"].isNullOrBlank() ||
+                !recordedMovieHeaders["Referer"].isNullOrBlank()
+            if (!hasExplicitCallerReferer &&
+                com.seitharol.data.resolver.VidLinkRawMovieStreamer.isNoRefererHost(rawUri)
+            ) {
+                mergedHeaders.remove("Origin")
+                mergedHeaders.remove("Referer")
+            }
+            if (recordedMovieHeaders.isNotEmpty()) {
+                mergedHeaders.putAll(recordedMovieHeaders)
+            }
+            extraHeaders.forEach { (k, v) -> mergedHeaders.putIfAbsent(k, v) }
             return dataSpec.withRequestHeaders(mergedHeaders)
         }
 

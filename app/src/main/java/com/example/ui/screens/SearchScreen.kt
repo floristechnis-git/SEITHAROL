@@ -1326,7 +1326,7 @@ fun SearchScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                            .padding(vertical = 6.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
@@ -1335,12 +1335,13 @@ fun SearchScreen(
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 16.sp,
                                             color = SeitharolDark,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                                         )
                                         if (isLoadingMovieSug && suggestedMovies.isEmpty()) {
                                             LinearProgressIndicator(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp)
                                                     .height(2.dp)
                                                     .clip(RoundedCornerShape(1.dp)),
                                                 color = MaterialTheme.colorScheme.primary,
@@ -1427,7 +1428,11 @@ fun SearchScreen(
                                         viewModel.navigateToArtist(creatorName, isChannel = isVideo)
                                     },
                                     onRemoveDownloadClick = { viewModel.removeDownload(track.id) },
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                                    modifier = if (isVideo) {
+                                        Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                    } else {
+                                        Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                                    }
                                 )
                             }
                         }
@@ -1510,7 +1515,7 @@ fun SearchArtistAvatar(
         val profileSvgPainter = painterResource(id = R.drawable.ic_artist_profile_svg)
         com.seitharol.ui.components.ArtistProfileSvgIcon(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.fillMaxSize(0.65f)
         )
         if (avatarUrl.isNotBlank()) {
             AsyncImage(

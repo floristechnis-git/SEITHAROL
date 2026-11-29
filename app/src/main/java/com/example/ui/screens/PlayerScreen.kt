@@ -1013,23 +1013,30 @@ fun PlayerScreen(
         }
 
         // ────────────────────────────────────────────────────────────
-        // Minimal borderless/backgroundless status text centered directly above the thumbnail/frame
-        // Visible ONLY when paused (hidden while actively playing or buffering)
+        // Minimal borderless/backgroundless status text centered directly above the thumbnail/frame.
+        // Fixed 18.dp slot with alpha transition so pausing NEVER shifts or shrinks the video/artwork frame!
         // ────────────────────────────────────────────────────────────
-        if (!showLyrics && !playerState.isPlaying && !playerState.isBuffering) {
-            val minimalStatusWord = when {
-                isOfflineMode -> "Offline"
-                track.isLocalOnlyTrack -> "Local"
-                isDownloaded -> "Downloaded"
-                playerState.isStreamCachedOnDisk -> "Cached"
-                else -> "Online"
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 4.dp)
-            ) {
+        val showPausedStatusWord = !showLyrics && !playerState.isPlaying && !playerState.isBuffering
+        val minimalStatusWord = when {
+            isOfflineMode -> "Offline"
+            track.isLocalOnlyTrack -> "Local"
+            isDownloaded -> "Downloaded"
+            playerState.isStreamCachedOnDisk -> "Cached"
+            else -> "Online"
+        }
+        val pausedWordAlpha by animateFloatAsState(
+            targetValue = if (showPausedStatusWord) 1f else 0f,
+            animationSpec = tween(durationMillis = 160),
+            label = "paused_status_alpha"
+        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+                .graphicsLayer { alpha = pausedWordAlpha }
+        ) {
+            if (!showLyrics) {
                 Text(
                     text = minimalStatusWord,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1267,22 +1274,23 @@ fun PlayerScreen(
                     animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                     label = "artwork_corner"
                 )
-                val resolvedRatio = artworkAspectRatio?.coerceIn(0.5f, 2.4f) ?: 1f
+                val rawRatio = artworkAspectRatio ?: if (track.isVideoTrack) (16f / 9f) else 1f
+                val resolvedRatio = when {
+                    track.isVideoTrack && rawRatio in 1.25f..1.42f -> 16f / 9f
+                    !track.isVideoTrack && rawRatio in 0.88f..1.14f -> 1f
+                    else -> rawRatio.coerceIn(0.6f, 1.9f)
+                }
                 val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 1f
                 val matchHeightFirst = containerRatio > resolvedRatio
 
-                val aspectModifier = if (artworkAspectRatio != null) {
-                    if (matchHeightFirst) {
-                        Modifier
-                            .fillMaxHeight()
-                            .aspectRatio(resolvedRatio, matchHeightConstraintsFirst = true)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(resolvedRatio, matchHeightConstraintsFirst = false)
-                    }
+                val aspectModifier = if (matchHeightFirst) {
+                    Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(resolvedRatio, matchHeightConstraintsFirst = true)
                 } else {
-                    Modifier.fillMaxWidth()
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(resolvedRatio, matchHeightConstraintsFirst = false)
                 }
 
                 Surface(
@@ -1308,14 +1316,14 @@ fun PlayerScreen(
                     shape = RoundedCornerShape(artworkCorner),
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         val upgradedArt = InnerTubeResolver.upgradeThumbnailUrl(track.artUrl)
                         if (upgradedArt.isBlank()) {
                             Image(
                                 painter = appLogoPainter,
                                 contentDescription = track.title,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxWidth()
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
                         } else {
                             AsyncImage(
@@ -1324,14 +1332,14 @@ fun PlayerScreen(
                                 placeholder = appLogoPainter,
                                 error = appLogoPainter,
                                 fallback = appLogoPainter,
-                                contentScale = ContentScale.Fit,
+                                contentScale = ContentScale.Crop,
                                 onSuccess = { state ->
                                     val d = state.result.drawable
                                     if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
                                         artworkAspectRatio = d.intrinsicWidth.toFloat() / d.intrinsicHeight.toFloat()
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                     }
@@ -2602,107 +2610,150 @@ fun SeitharolRawVideoSurface(
         !playerState.isVideoFrameRendered &&
         !(playerState.isPlaying && playerState.currentPositionMs > 150L)
 
-    Surface(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .fillMaxHeight()
-            .padding(vertical = 4.dp)
-            .clip(frameCornerShape),
-        shape = frameCornerShape,
-        color = Color.Black
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(frameCornerShape)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { offset ->
-                            val now = System.currentTimeMillis()
-                            val isLeftHalf = offset.x < size.width / 2f
-                            if ((now - lastTapTimeMs) < 420L && lastTapSideLeft == isLeftHalf) {
-                                singleTapJob?.cancel()
-                                if (skipFeedbackIsForward != null) {
-                                    skipAccumulatedSeconds += 10
+        val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
+        val matchHeightFirst = containerRatio > videoRatio
+        // Hug the actual video aspect ratio cleanly so portrait PlayerScreen never pads a 16:9 video with black top/bottom bars
+        val surfaceFitModifier = when {
+            isZoomCrop -> Modifier.fillMaxSize()
+            matchHeightFirst -> Modifier
+                .fillMaxHeight()
+                .aspectRatio(videoRatio, matchHeightConstraintsFirst = true)
+            else -> Modifier
+                .fillMaxWidth()
+                .aspectRatio(videoRatio, matchHeightConstraintsFirst = false)
+        }
+
+        Surface(
+            modifier = surfaceFitModifier.clip(frameCornerShape),
+            shape = frameCornerShape,
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(frameCornerShape)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                val now = System.currentTimeMillis()
+                                val isLeftHalf = offset.x < size.width / 2f
+                                if ((now - lastTapTimeMs) < 420L && lastTapSideLeft == isLeftHalf) {
+                                    singleTapJob?.cancel()
+                                    if (skipFeedbackIsForward != null) {
+                                        skipAccumulatedSeconds += 10
+                                    } else {
+                                        skipAccumulatedSeconds = 10
+                                    }
+                                    lastTapTimeMs = now
+                                    skipFeedbackIsForward = !isLeftHalf
+                                    val delta = if (isLeftHalf) -10_000L else 10_000L
+                                    val target = (latestState.currentPositionMs + delta).coerceIn(
+                                        0L,
+                                        latestState.durationMs.coerceAtLeast(1000L)
+                                    )
+                                    viewModel.seekTo(target)
                                 } else {
-                                    skipAccumulatedSeconds = 10
-                                }
-                                lastTapTimeMs = now
-                                skipFeedbackIsForward = !isLeftHalf
-                                val delta = if (isLeftHalf) -10_000L else 10_000L
-                                val target = (latestState.currentPositionMs + delta).coerceIn(
-                                    0L,
-                                    latestState.durationMs.coerceAtLeast(1000L)
-                                )
-                                viewModel.seekTo(target)
-                            } else {
-                                lastTapTimeMs = now
-                                lastTapSideLeft = isLeftHalf
-                                singleTapJob?.cancel()
-                                singleTapJob = scope.launch {
-                                    delay(220L)
-                                    showOverlayControls = !showOverlayControls
+                                    lastTapTimeMs = now
+                                    lastTapSideLeft = isLeftHalf
+                                    singleTapJob?.cancel()
+                                    singleTapJob = scope.launch {
+                                        delay(220L)
+                                        showOverlayControls = !showOverlayControls
+                                    }
                                 }
                             }
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
-            val matchHeightFirst = containerRatio > videoRatio
-            val exactAspectModifier = if (isZoomCrop) {
-                Modifier.fillMaxSize()
-            } else if (matchHeightFirst) {
-                Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(videoRatio, matchHeightConstraintsFirst = true)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(videoRatio, matchHeightConstraintsFirst = false)
-            }
-
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).apply {
-                        attachedInlineView = this
-                        viewModel.attachVideoTextureView(this)
-                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                            val loc = IntArray(2)
-                            v.getLocationOnScreen(loc)
-                            val rect = android.graphics.Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
-                            (ctx.findActivity() as? MainActivity)?.updateVideoSourceRect(rect)
-                        }
-                    }
-                },
-                update = { tv ->
-                    if (attachedInlineView !== tv) {
-                        attachedInlineView = tv
-                        viewModel.attachVideoTextureView(tv)
-                    }
-                },
-                modifier = exactAspectModifier
-            )
-
-            AnimatedVisibility(
-                visible = showThumbnailPlaceholder,
-                enter = fadeIn(tween(100)),
-                exit = fadeOut(tween(180)),
-                modifier = exactAspectModifier
+                        )
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                if (track != null) {
-                    val upgradedArt = InnerTubeResolver.upgradeThumbnailUrl(track.artUrl)
-                    com.seitharol.ui.components.UniversalMediaThumbnail(
-                        artUrl = upgradedArt,
-                        localPath = track.localPath,
-                        isVideo = true,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                val innerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else videoRatio
+                val slightlyDifferentAspect = kotlin.math.abs(innerRatio - videoRatio) / videoRatio <= 0.16f
+                val exactAspectModifier = if (isZoomCrop || slightlyDifferentAspect) {
+                    Modifier.fillMaxSize()
+                } else if (innerRatio > videoRatio) {
+                    Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(videoRatio, matchHeightConstraintsFirst = true)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(videoRatio, matchHeightConstraintsFirst = false)
+                }
+
+                // Never compose/bind the inline TextureView while Fullscreen Video Modal is active,
+                // otherwise orientation/layout updates behind fullscreen steal the ExoPlayer surface and freeze fullscreen video.
+                if (!isFullscreen) {
+                    AndroidView(
+                        factory = { ctx ->
+                            TextureView(ctx).apply {
+                                attachedInlineView = this
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                                        if (!viewModel.isFullscreenVideo.value) {
+                                            viewModel.attachVideoTextureView(this@apply, forceRebind = true)
+                                        }
+                                    }
+                                    override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                                        if (!viewModel.isFullscreenVideo.value) {
+                                            viewModel.attachVideoTextureView(this@apply, forceRebind = false)
+                                        }
+                                    }
+                                    override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                        if (!viewModel.isFullscreenVideo.value) {
+                                            viewModel.detachVideoTextureView(this@apply)
+                                        }
+                                        return true
+                                    }
+                                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                                }
+                                if (isAvailable) {
+                                    viewModel.attachVideoTextureView(this)
+                                }
+                                addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                    val loc = IntArray(2)
+                                    v.getLocationOnScreen(loc)
+                                    val rect = android.graphics.Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+                                    (ctx.findActivity() as? MainActivity)?.updateVideoSourceRect(rect)
+                                }
+                            }
+                        },
+                        update = { tv ->
+                            if (attachedInlineView !== tv) {
+                                attachedInlineView = tv
+                            }
+                            if (tv.isAvailable) {
+                                viewModel.attachVideoTextureView(tv)
+                            }
+                        },
+                        modifier = exactAspectModifier
                     )
                 }
-            }
+
+                AnimatedVisibility(
+                    visible = showThumbnailPlaceholder,
+                    enter = fadeIn(tween(100)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (track != null) {
+                        val upgradedArt = InnerTubeResolver.upgradeThumbnailUrl(track.artUrl)
+                        com.seitharol.ui.components.UniversalMediaThumbnail(
+                            artUrl = upgradedArt,
+                            localPath = track.localPath,
+                            isVideo = true,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
 
             // Captions overlay (renders embedded/timedtext/VTT captions in-app when CC is ON)
             SeitharolCaptionOverlay(
@@ -2850,6 +2901,7 @@ fun SeitharolRawVideoSurface(
                 }
             }
         }
+    }
     }
 }
 
@@ -3110,7 +3162,8 @@ fun SeitharolFullscreenVideoModal(
             ) {
                 val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
                 val matchHeightFirst = containerRatio > videoRatio
-                val exactFullscreenAspectModifier = if (isZoomCrop) {
+                val slightlyDifferentFullscreenAspect = kotlin.math.abs(containerRatio - videoRatio) / videoRatio <= 0.16f
+                val exactFullscreenAspectModifier = if (isZoomCrop || slightlyDifferentFullscreenAspect) {
                     Modifier.fillMaxSize()
                 } else if (matchHeightFirst) {
                     Modifier
@@ -3122,12 +3175,11 @@ fun SeitharolFullscreenVideoModal(
                         .aspectRatio(videoRatio, matchHeightConstraintsFirst = false)
                 }
 
-                // Subtle cinematic scale-back + blur of video frame as the Related Videos slide-up glides up
+                // Subtle cinematic scale-back without hardware blur on TextureView
+                // (Modifier.blur on TextureView freezes SurfaceTexture buffers on Android GPUs).
                 val videoShelfScale = 1f - (0.04f * drawerProgress.value)
-                val videoBlurDp = (14f * drawerProgress.value).dp
                 Box(
                     modifier = exactFullscreenAspectModifier
-                        .then(if (drawerProgress.value > 0.02f) Modifier.blur(videoBlurDp) else Modifier)
                         .graphicsLayer {
                             scaleX = videoShelfScale
                             scaleY = videoShelfScale
@@ -3138,7 +3190,22 @@ fun SeitharolFullscreenVideoModal(
                         factory = { ctx ->
                             TextureView(ctx).apply {
                                 attachedFullscreenView = this
-                                viewModel.attachVideoTextureView(this)
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                                        viewModel.attachVideoTextureView(this@apply, forceRebind = true)
+                                    }
+                                    override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                                        viewModel.attachVideoTextureView(this@apply, forceRebind = false)
+                                    }
+                                    override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                        viewModel.detachVideoTextureView(this@apply)
+                                        return true
+                                    }
+                                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                                }
+                                if (isAvailable) {
+                                    viewModel.attachVideoTextureView(this, forceRebind = true)
+                                }
                                 addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                                     val loc = IntArray(2)
                                     v.getLocationOnScreen(loc)
@@ -3150,6 +3217,8 @@ fun SeitharolFullscreenVideoModal(
                         update = { tv ->
                             if (attachedFullscreenView !== tv) {
                                 attachedFullscreenView = tv
+                            }
+                            if (tv.isAvailable) {
                                 viewModel.attachVideoTextureView(tv)
                             }
                         },
@@ -3169,7 +3238,7 @@ fun SeitharolFullscreenVideoModal(
                             localPath = track.localPath,
                             isVideo = true,
                             contentDescription = null,
-                            contentScale = ContentScale.Fit,
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

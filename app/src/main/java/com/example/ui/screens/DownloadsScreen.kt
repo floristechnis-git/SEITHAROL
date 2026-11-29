@@ -208,8 +208,9 @@ fun DownloadsScreen(
                                     Image(
                                         painter = painterResource(id = R.drawable.ic_mp3),
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp).padding(end = 4.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text("Opus / MP4", color = SeitharolDark, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = OutfitFontFamily)
                                 }
                             }
@@ -500,15 +501,16 @@ fun DownloadItemRow(
                                 imageVector = Icons.Default.Videocam,
                                 contentDescription = "MP4 Video",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp).padding(end = 4.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         } else {
                             Image(
                                 painter = painterResource(id = R.drawable.ic_mp3),
                                 contentDescription = item.tier.label,
-                                modifier = Modifier.size(12.dp).padding(end = 4.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                         }
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "${item.artist} • ${if (isMp4Video) "MP4 Video" else item.tier.label}",
                             color = SeitharolTextSecondary,

@@ -800,6 +800,9 @@ class CascadeViewModel(
 
     init {
         playerManager.isAutoplayEnabled = autoSuggestManager.isAutoSuggestEnabled.value && !isOfflineMode.value
+        playerManager.autoplayFallbackSuggestionsProvider = { seed ->
+            if (seed.isVideoTrack) _queueVideoSuggestions.value else _queueAutoSuggestions.value
+        }
         loadHomeScreenMusic()
         viewModelScope.launch(vmExceptionHandler) {
             downloadRepository.rescanLocalDownloads()

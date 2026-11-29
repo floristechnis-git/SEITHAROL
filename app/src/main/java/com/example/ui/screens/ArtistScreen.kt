@@ -863,7 +863,7 @@ fun ArtistScreen(
                                     ) {
                                         com.seitharol.ui.components.ArtistProfileSvgIcon(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier.size(54.dp)
                                         )
                                         if (page.avatarUrl.isNotBlank()) {
                                             AsyncImage(
@@ -1777,7 +1777,7 @@ fun ArtistScreen(
                                     ) {
                                         com.seitharol.ui.components.ArtistProfileSvgIcon(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(60.dp)
                                         )
                                         if (sim.avatarUrl.isNotBlank() && InnerTubeStreamExtractor.isAuthenticArtistAvatar(sim.avatarUrl)) {
                                             AsyncImage(

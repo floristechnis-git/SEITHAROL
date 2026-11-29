@@ -189,7 +189,7 @@ fun PlaylistScreen(
     }
 
     SeitharolPullToRefreshBox(
-        isRefreshing = isLoadingPlaylist,
+        isRefreshing = isLoadingPlaylist && filteredTracks.isNotEmpty(),
         onRefresh = triggerReload,
         modifier = modifier
             .fillMaxSize()
@@ -539,6 +539,7 @@ fun PlaylistScreen(
                             track = track,
                             isPlaying = playerState.currentTrack?.id == track.id,
                             rankNumber = null,
+                            forceCompactRow = true,
                             onTrackClick = {
                                 if (filteredTracks.isNotEmpty()) {
                                     viewModel.playQueue(filteredTracks, index)

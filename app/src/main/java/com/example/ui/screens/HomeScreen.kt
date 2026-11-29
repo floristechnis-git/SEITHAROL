@@ -934,7 +934,7 @@ fun HomeScreen(
                 }
             }
 
-            if (isLoadingHome) {
+            if (isLoadingHome && (trendingItems.isNotEmpty() || freshItems.isNotEmpty() || quickDialItems.isNotEmpty())) {
                 item {
                     Box(
                         modifier = Modifier

@@ -191,14 +191,15 @@ fun TrackCard(
 
     Surface(
         modifier = modifier
+            .fillMaxWidth()
             .then(
                 if (isVideoCard) {
-                    Modifier.fillMaxWidth(0.98f).padding(vertical = 7.dp)
+                    Modifier.padding(vertical = 4.dp)
                 } else {
-                    Modifier.fillMaxWidth()
+                    Modifier
                 }
             )
-            .clip(RoundedCornerShape(16.dp))
+            .clip(if (isVideoCard) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp))
             .clickable {
                 dismissKeyboardIfOpen()
                 onTrackClick()
@@ -206,20 +207,19 @@ fun TrackCard(
             .testTag("track_card_${track.id}"),
         color = cardColor,
         border = cardBorder,
-        shape = RoundedCornerShape(16.dp)
+        shape = if (isVideoCard) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp)
     ) {
         if (isVideoCard) {
-            // ── STACKED CARD for 16:9 content (Movies / YouTube) ──────────────
+            // ── STACKED CARD for 16:9 content (Movies / YouTube): 100% edge-to-edge width ──
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
             ) {
-                // Big 16:9 thumbnail on top with full rounded corners
+                // Full-width edge-to-edge 16:9 thumbnail (zero side padding / zero outer corner rounding)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -289,7 +289,7 @@ fun TrackCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     // Title — full width, wraps up to 2 lines
                     Text(
@@ -392,6 +392,165 @@ fun TrackCard(
                             )
                         }
                     }
+                }
+            }
+        } else if (track.isVideoTrack) {
+            // ── COMPACT HORIZONTAL VIDEO ROW (History / Playlist / Queue): left 16:9 thumb + 2-line title + overflow ──
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(126.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val upgradedArt = com.example.data.remote.InnerTubeResolver.upgradeThumbnailUrl(track.artUrl)
+                    val videoPathFallback = track.localPath?.takeIf { it.isNotBlank() }
+                        ?: track.audioUrl.takeIf { com.seitharol.ui.components.LocalVideoFrameCache.isLocalVideoSource(it) }
+                    UniversalMediaThumbnail(
+                        artUrl = upgradedArt,
+                        localPath = videoPathFallback,
+                        isVideo = true,
+                        contentDescription = "Cover for ${track.title}",
+                        contentScale = ContentScale.Crop,
+                        targetSize = com.seitharol.util.ThumbnailTargetSize.CARD_MEDIUM,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (isPlaying) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0x99000000)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = "Now playing",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    if (track.durationMs > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color.Black.copy(alpha = 0.82f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                        ) {
+                            Text(
+                                text = track.durationFormatted,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = track.title,
+                        color = SeitharolTextPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = if (isPlaying || isHighlightedOfficial) FontWeight.Bold else FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (track.isDownloaded) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Downloaded",
+                                tint = Color(0xFF00C853),
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .padding(end = 3.dp)
+                            )
+                        }
+                        Text(
+                            text = subtitleText ?: track.artist,
+                            color = SeitharolTextSecondary,
+                            fontSize = 12.sp,
+                            fontFamily = OutfitFontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        dismissKeyboardIfOpen()
+                        onLikeClick()
+                    },
+                    modifier = Modifier
+                        .size(30.dp)
+                        .testTag("track_like_btn_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = if (track.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = if (track.isLiked) "Unlike" else "Like",
+                        tint = if (track.isLiked) SeitharolRedHeart else SeitharolTextSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                Box {
+                    IconButton(
+                        onClick = {
+                            dismissKeyboardIfOpen()
+                            if (onOptionsClick != null) onOptionsClick() else showMenu = true
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "More actions",
+                            tint = SeitharolTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    VideoStackedDropdownMenu(
+                        track = track,
+                        showMenu = showMenu,
+                        onDismiss = { showMenu = false },
+                        dismissKeyboardIfOpen = dismissKeyboardIfOpen,
+                        onTrackClick = onTrackClick,
+                        onLikeClick = onLikeClick,
+                        onPlayNextClick = onPlayNextClick,
+                        onAddToQueueClick = onAddToQueueClick,
+                        onAddToPlaylistClick = onAddToPlaylistClick,
+                        onGoToArtistClick = onGoToArtistClick,
+                        onStartRadioClick = onStartRadioClick,
+                        onShareClick = onShareClick,
+                        onRemoveFromPlaylistClick = onRemoveFromPlaylistClick,
+                        onRemoveFromHistoryClick = onRemoveFromHistoryClick,
+                        onRemoveDownloadClick = onRemoveDownloadClick,
+                        showDownloadFormatSheet = showDownloadFormatSheet,
+                        onShowDownloadFormatSheet = { showDownloadFormatSheet = true },
+                        hasRequestedDownload = hasRequestedDownload,
+                        onSetHasRequestedDownload = { hasRequestedDownload = it },
+                        onDownloadClick = onDownloadClick,
+                        isVideoCard = true
+                    )
                 }
             }
         } else {
@@ -1019,7 +1178,7 @@ fun SuggestedArtistItem(
             // Profile SVG always sits as the base layer before image loads or when blank
             ArtistProfileSvgIcon(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(60.dp)
+                modifier = Modifier.size(70.dp)
             )
             if (resolvedAvatar.isNotBlank()) {
                 AsyncImage(

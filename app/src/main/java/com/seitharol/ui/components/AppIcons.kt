@@ -114,23 +114,23 @@ fun ArtistProfileSvgIcon(
         // Head circle
         drawCircle(
             color = tint,
-            radius = 4.0f * sx,
-            center = Offset(12f * sx, 8.0f * sy),
+            radius = 4.4f * sx,
+            center = Offset(12f * sx, 7.5f * sy),
             style = stroke
         )
 
         // Shoulders arc
         val bodyPath = Path().apply {
-            moveTo(5.0f * sx, 19.8f * sy)
+            moveTo(4.2f * sx, 20.4f * sy)
             cubicTo(
-                5.0f * sx, 16.0f * sy,
-                8.2f * sx, 14.0f * sy,
-                12.0f * sx, 14.0f * sy
+                4.2f * sx, 16.4f * sy,
+                7.7f * sx, 13.8f * sy,
+                12.0f * sx, 13.8f * sy
             )
             cubicTo(
-                15.8f * sx, 14.0f * sy,
-                19.0f * sx, 16.0f * sy,
-                19.0f * sx, 19.8f * sy
+                16.3f * sx, 13.8f * sy,
+                19.8f * sx, 16.4f * sy,
+                19.8f * sx, 20.4f * sy
             )
         }
         drawPath(path = bodyPath, color = tint, style = stroke)
@@ -176,22 +176,37 @@ object LocalVideoFrameCache {
             }.getOrNull() ?: runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    when {
-                        sourceUriOrPath.startsWith("content://") -> {
-                            retriever.setDataSource(context, Uri.parse(sourceUriOrPath))
+                    val decoded = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                        sourceUriOrPath.startsWith("content://")
+                    ) {
+                        runCatching {
+                            context.contentResolver.loadThumbnail(
+                                Uri.parse(sourceUriOrPath),
+                                android.util.Size(320, 180),
+                                null
+                            )
+                        }.getOrNull()
+                    } else null
+                    if (decoded != null) {
+                        decoded
+                    } else {
+                        when {
+                            sourceUriOrPath.startsWith("content://") -> {
+                                retriever.setDataSource(context, Uri.parse(sourceUriOrPath))
+                            }
+                            sourceUriOrPath.startsWith("file://") -> {
+                                val rawPath = Uri.parse(sourceUriOrPath).path ?: sourceUriOrPath.removePrefix("file://")
+                                retriever.setDataSource(rawPath)
+                            }
+                            sourceUriOrPath.startsWith("/") -> {
+                                retriever.setDataSource(sourceUriOrPath)
+                            }
+                            else -> return@runCatching null
                         }
-                        sourceUriOrPath.startsWith("file://") -> {
-                            val rawPath = Uri.parse(sourceUriOrPath).path ?: sourceUriOrPath.removePrefix("file://")
-                            retriever.setDataSource(rawPath)
-                        }
-                        sourceUriOrPath.startsWith("/") -> {
-                            retriever.setDataSource(sourceUriOrPath)
-                        }
-                        else -> return@runCatching null
+                        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
                     }
-                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.frameAtTime
                 } finally {
                     runCatching { retriever.release() }
                 }

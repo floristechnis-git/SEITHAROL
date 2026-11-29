@@ -873,17 +873,23 @@ fun CascadeApp(
         // Full-bleed root landscape video overlay (zIndex 500f):
         // Rotates the Activity to SCREEN_ORIENTATION_SENSOR_LANDSCAPE and fills 100% of the screen frame like YouTube.
         var isFullscreenZoomCrop by remember { mutableStateOf(false) }
+        val fullscreenVideoSuggestions by viewModel.queueVideoSuggestions.collectAsState()
+        val fullscreenAutoSuggestions by viewModel.queueAutoSuggestions.collectAsState()
         if (isFullscreenVideo && playerState.currentTrack != null) {
             val fsTrack = playerState.currentTrack!!
             val totalDur = (if (playerState.durationMs > 0L) playerState.durationMs else (fsTrack.durationMs.takeIf { it > 0L } ?: 210_000L)).coerceAtLeast(1000L)
             val dispPos = playerState.currentPositionMs.coerceAtLeast(0L)
             val isSingleLoop = playerState.repeatMode == com.example.player.RepeatMode.ONE
+            val isLocalOnlyFs = fsTrack.isLocalOnlyTrack && playerState.queue.all { it.isLocalOnlyTrack }
             val fullscreenNextTrack = when {
                 !isAutoplayEnabled || isSingleLoop -> null
                 playerState.currentIndex in 0 until playerState.queue.size - 1 ->
                     playerState.queue[playerState.currentIndex + 1]
                 playerState.repeatMode == com.example.player.RepeatMode.ALL && playerState.queue.size > 1 ->
                     playerState.queue.firstOrNull()
+                !isLocalOnlyFs ->
+                    (if (fsTrack.isVideoTrack) fullscreenVideoSuggestions else fullscreenAutoSuggestions)
+                        .firstOrNull { it.id != fsTrack.id && !it.isLocalOnlyTrack }
                 else -> null
             }
             val fullscreenRemainingMs = (totalDur - dispPos).coerceAtLeast(0L)

@@ -3390,7 +3390,7 @@ class AudioPlayerManager(
         }
     }
 
-    private fun resolveFallbackRecommendationTrack(seedOnline: Track, isCurrentVideo: Boolean): Track? {
+    private suspend fun resolveFallbackRecommendationTrack(seedOnline: Track, isCurrentVideo: Boolean): Track? {
         val cachedCandidates = autoplayFallbackSuggestionsProvider?.invoke(seedOnline)
             .orEmpty()
             .filter { cand ->
@@ -3406,13 +3406,12 @@ class AudioPlayerManager(
 
         return runCatching {
             if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(seedOnline)) {
-                kotlinx.coroutines.runBlocking {
-                    com.seitharol.data.resolver.VidLinkRawMovieStreamer.fetchTrendingMovieSuggestions(limit = 8)
-                }.firstOrNull { cand ->
-                    cand.id != seedOnline.id &&
-                        _state.value.queue.none { it.id == cand.id } &&
-                        cand.id !in sessionPlayedIds
-                }
+                com.seitharol.data.resolver.VidLinkRawMovieStreamer.fetchTrendingMovieSuggestions(limit = 8)
+                    .firstOrNull { cand ->
+                        cand.id != seedOnline.id &&
+                            _state.value.queue.none { it.id == cand.id } &&
+                            cand.id !in sessionPlayedIds
+                    }
             } else {
                 val query = "${seedOnline.title} ${seedOnline.artist}".trim().ifBlank { "trending music" }
                 val searched = InnerTubeStreamExtractor.searchAllYoutubeVideos(query, limit = 8)

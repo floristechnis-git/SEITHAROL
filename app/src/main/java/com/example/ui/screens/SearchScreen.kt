@@ -441,6 +441,9 @@ fun SearchScreen(
             .statusBarsPadding()
             .testTag("search_screen")
     ) {
+        val videoGridCols = com.seitharol.ui.components.adaptiveGridColumnCount(isVideo = true)
+        val isTabletScreen = com.seitharol.ui.components.isTabletWindow()
+        val tabletHorizPad = com.seitharol.ui.components.adaptiveContentHorizontalPadding()
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -1400,15 +1403,13 @@ fun SearchScreen(
                         if (selectedTab == SearchTab.TOP || selectedTab == SearchTab.SONGS || selectedTab == SearchTab.ALBUMS) {
                             val hasActiveSearchQuery = query.trim().length >= 2
                             val showHeader = displayedTracks.isNotEmpty() || (hasActiveSearchQuery && hasCompletedOnlineSearch)
-                            val videoGridCols = com.seitharol.ui.components.adaptiveGridColumnCount(isVideo = true)
                             val trackGridCols = if (displayedTracks.any { it.isVideoTrack }) {
                                 videoGridCols
-                            } else if (com.seitharol.ui.components.isTabletWindow()) {
+                            } else if (isTabletScreen) {
                                 2
                             } else {
                                 1
                             }
-                            val tabletHorizPad = com.seitharol.ui.components.adaptiveContentHorizontalPadding()
                             val dismissAndOpenTrack: (Track) -> Unit = { selectedTrack ->
                                 dismissSearchKeyboard()
                                 if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(selectedTrack)) {

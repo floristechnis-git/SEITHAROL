@@ -252,6 +252,22 @@ fun CascadeApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val rootFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val rootKeyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+
+    val dismissGlobalKeyboard = {
+        rootFocusManager.clearFocus(force = true)
+        rootKeyboardController?.hide()
+        runCatching {
+            val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            val token = (context as? android.app.Activity)?.currentFocus?.windowToken
+                ?: (context as? android.app.Activity)?.window?.decorView?.windowToken
+            if (token != null) {
+                imm?.hideSoftInputFromWindow(token, 0)
+            }
+        }
+    }
+
     LaunchedEffect(openNotificationsRequest) {
         if (openNotificationsRequest) {
             showNotifications = true
@@ -347,22 +363,6 @@ fun CascadeApp(
         }
     }
 
-    val rootFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val rootKeyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-
-    val dismissGlobalKeyboard = {
-        rootFocusManager.clearFocus(force = true)
-        rootKeyboardController?.hide()
-        runCatching {
-            val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-            val token = (context as? android.app.Activity)?.currentFocus?.windowToken
-                ?: (context as? android.app.Activity)?.window?.decorView?.windowToken
-            if (token != null) {
-                imm?.hideSoftInputFromWindow(token, 0)
-            }
-        }
-    }
-
     // Always close keyboard & unfocus search input container when navigating across tabs, subscreens, or player sheet
     LaunchedEffect(currentSubScreen, currentDestination, isPlayerExpanded) {
         if (currentDestination != AppDestination.SEARCH || currentSubScreen !is SubScreen.None || isPlayerExpanded) {
@@ -380,6 +380,12 @@ fun CascadeApp(
         contentAlignment = Alignment.TopCenter
     ) {
         val isTabletViewport = maxWidth >= 600.dp && !isFullscreenVideo && !isInPiPMode
+        // Effective expand progress combining animatable state + real-time user drag gesture
+        val effectiveExpandProgress = if (isPlayerExpanded) {
+            (playerMorphProgress.value * (1f - activeSheetDragFraction)).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
 
         Row(
             modifier = Modifier
@@ -696,13 +702,6 @@ fun CascadeApp(
                         }
                     }
                 }
-            }
-
-            // Effective expand progress combining animatable state + real-time user drag gesture
-            val effectiveExpandProgress = if (isPlayerExpanded) {
-                (playerMorphProgress.value * (1f - activeSheetDragFraction)).coerceIn(0f, 1f)
-            } else {
-                0f
             }
 
             // MiniPlayer + Floating Navigation Dock

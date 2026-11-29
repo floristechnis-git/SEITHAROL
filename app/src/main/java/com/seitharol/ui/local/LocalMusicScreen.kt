@@ -1,6 +1,7 @@
 package com.seitharol.ui.local
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -213,13 +214,6 @@ fun LocalMusicScreen(
             }
             else -> mergedLocalTracks
         }
-    }
-
-    fun formatLocalDuration(seconds: Int): String {
-        val safeSec = seconds.coerceAtLeast(0)
-        val mins = safeSec / 60
-        val secs = safeSec % 60
-        return "%d:%02d".format(mins, secs)
     }
 
     Column(
@@ -490,6 +484,13 @@ fun LocalMusicScreen(
             }
         )
     }
+}
+
+private fun formatLocalDuration(seconds: Int): String {
+    val safeSec = seconds.coerceAtLeast(0)
+    val mins = safeSec / 60
+    val secs = safeSec % 60
+    return "%d:%02d".format(mins, secs)
 }
 
 @Composable

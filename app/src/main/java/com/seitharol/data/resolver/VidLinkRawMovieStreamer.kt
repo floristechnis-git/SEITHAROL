@@ -1,21 +1,32 @@
 package com.seitharol.data.resolver
 
+import android.annotation.SuppressLint
+import android.os.Looper
 import android.util.Log
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.example.CascadeApplication
 import com.example.data.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 /**
  * Raw Movie & TV Series Streamer:
@@ -828,6 +839,20 @@ object VidLinkRawMovieStreamer {
                     }.orEmpty()
                 } else emptyList()
             }
+            val extraAddonJob = async(Dispatchers.IO) {
+                if (parsed.imdbId.startsWith("tt")) {
+                    withTimeoutOrNull(9_000L) {
+                        runCatching { extractAdditionalStremioCandidates(parsed.imdbId, parsed) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
+            }
+            val archiveJob = async(Dispatchers.IO) {
+                if (!parsed.isSeries && cleanTitle.isNotBlank()) {
+                    withTimeoutOrNull(7_000L) {
+                        runCatching { extractArchiveOrgCandidates(cleanTitle, trackYear) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
+            }
             vidlinkJob.await() +
                 videasyJob.await() +
                 vidzeeJob.await() +
@@ -835,10 +860,19 @@ object VidLinkRawMovieStreamer {
                 hexaJob.await() +
                 yflixJob.await() +
                 dahmerJob.await() +
-                vidsrcJob.await()
+                vidsrcJob.await() +
+                extraAddonJob.await() +
+                archiveJob.await()
         }
 
-        val sorted = allCandidates
+        val initialCandidates = if (allCandidates.isNotEmpty()) {
+            allCandidates
+        } else {
+            // Final fallback for obscure/rare titles: sniff real .m3u8/.mp4 media URLs from ad-blocked embed pages
+            extractWebViewEmbedSniffedCandidates(tmdbId, parsed)
+        }
+
+        val sorted = initialCandidates
             .filter { it.streamUrl.startsWith("http") && (!it.isHls || hlsAllowed) && it.streamUrl !in failedSet }
             .distinctBy { "${it.streamUrl}|${it.audioLanguage?.code.orEmpty()}" }
             .sortedWith(
@@ -1448,6 +1482,254 @@ object VidLinkRawMovieStreamer {
         return out
     }
 
+    private fun parseStremioAddonJson(body: String, addonTag: String): List<RawMovieStream> {
+        val streams = runCatching { JSONObject(body).optJSONArray("streams") }.getOrNull()
+            ?: return emptyList()
+        val out = mutableListOf<RawMovieStream>()
+        for (i in 0 until streams.length()) {
+            val s = streams.optJSONObject(i) ?: continue
+            val url = s.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
+            val lowUrl = url.lowercase(Locale.ROOT)
+            if (lowUrl.contains("notice.mp4") || lowUrl.endsWith(".torrent")) continue
+            val name = s.optString("name").ifBlank { s.optString("title").ifBlank { addonTag } }
+            val reqHeaders = s.optJSONObject("behaviorHints")
+                ?.optJSONObject("proxyHeaders")
+                ?.optJSONObject("request")
+            val ref = reqHeaders?.optString("Referer")?.ifBlank { reqHeaders.optString("referer") }
+                ?.trim()?.takeIf { it.startsWith("http") }
+            val orig = reqHeaders?.optString("Origin")?.ifBlank { reqHeaders.optString("origin") }
+                ?.trim()?.takeIf { it.startsWith("http") }
+            val isHls = lowUrl.contains(".m3u8")
+            val score = qualityHeight("$name $url") ?: Int.MAX_VALUE
+            out.add(
+                RawMovieStream(
+                    streamUrl = url,
+                    referer = ref,
+                    origin = orig,
+                    isHls = isHls,
+                    qualityLabel = "$name $addonTag".trim(),
+                    qualityScore = score,
+                    audioLanguage = readSourceAudioLanguage(s, name),
+                    keepExplicitHeaders = ref != null || orig != null
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * Queries additional HTTP-only Stremio addons so obscure/older titles that miss primary CDNs
+     * still find direct MP4 or HLS sources without touching torrents.
+     */
+    private suspend fun extractAdditionalStremioCandidates(
+        imdbId: String,
+        parsed: ParsedTrackMeta
+    ): List<RawMovieStream> = coroutineScope {
+        val type = if (parsed.isSeries) "series" else "movie"
+        val id = if (parsed.isSeries) "$imdbId:${parsed.season}:${parsed.episode}" else imdbId
+        val encId = URLEncoder.encode(id, "UTF-8")
+        val addons = listOf(
+            "WebStreamr" to "https://webstreamr.hayd.uk/stream/$type/$encId.json",
+            "Nuvio" to "https://nuviostreams.hayd.uk/stream/$type/$encId.json",
+            "Stremify" to "https://stremify.hayd.uk/stream/$type/$encId.json"
+        )
+        addons.map { (tag, endpoint) ->
+            async(Dispatchers.IO) {
+                val body = httpGet(
+                    url = endpoint,
+                    timeoutMs = 7000,
+                    extraHeaders = mapOf("Accept" to "application/json")
+                ) ?: return@async emptyList()
+                parseStremioAddonJson(body, tag)
+            }
+        }.awaitAll().flatten()
+    }
+
+    /**
+     * Searches Internet Archive public-domain / open film index for classic, indie, and family
+     * titles when commercial embed CDNs have no cached mirror.
+     */
+    private fun extractArchiveOrgCandidates(title: String, year: String?): List<RawMovieStream> {
+        val clean = title.replace(Regex("[^A-Za-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (clean.length < 3) return emptyList()
+        val query = "title:(\"$clean\") AND mediatype:movies"
+        val encQuery = URLEncoder.encode(query, "UTF-8")
+        val searchUrl =
+            "https://archive.org/advancedsearch.php?q=$encQuery&fl[]=identifier,title,year&sort[]=downloads+desc&rows=4&output=json"
+        val searchBody = httpGet(
+            url = searchUrl,
+            timeoutMs = 6000,
+            extraHeaders = mapOf("Accept" to "application/json")
+        ) ?: return emptyList()
+        val docs = runCatching {
+            JSONObject(searchBody).optJSONObject("response")?.optJSONArray("docs")
+        }.getOrNull() ?: return emptyList()
+
+        val expectedTokens = clean.lowercase(Locale.ROOT).split(' ').filter { it.length >= 3 }.toSet()
+        val out = mutableListOf<RawMovieStream>()
+        for (i in 0 until docs.length()) {
+            val doc = docs.optJSONObject(i) ?: continue
+            val docId = doc.optString("identifier").trim().takeIf { it.isNotBlank() } ?: continue
+            val docTitle = doc.optString("title").trim()
+            val docYear = doc.optString("year").trim()
+            if (!year.isNullOrBlank() && docYear.isNotBlank() && docYear != year) continue
+            val docTokens = docTitle.lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(' ')
+                .filter { it.length >= 3 }
+                .toSet()
+            if (expectedTokens.isNotEmpty() && !expectedTokens.all { it in docTokens }) continue
+
+            val metaBody = httpGet(
+                url = "https://archive.org/metadata/$docId",
+                timeoutMs = 6000,
+                extraHeaders = mapOf("Accept" to "application/json")
+            ) ?: continue
+            val files = runCatching { JSONObject(metaBody).optJSONArray("files") }.getOrNull() ?: continue
+            for (f in 0 until files.length()) {
+                val fileObj = files.optJSONObject(f) ?: continue
+                val name = fileObj.optString("name").trim()
+                val lowName = name.lowercase(Locale.ROOT)
+                if (!lowName.endsWith(".mp4") && !lowName.endsWith(".m4v")) continue
+                if (lowName.contains("_thumbs") || lowName.contains(".thumbs")) continue
+                val format = fileObj.optString("format").lowercase(Locale.ROOT)
+                val height = qualityHeight("$name ${fileObj.optString("height")}") ?: if (format.contains("512kb")) 360 else 480
+                val encodedPath = name.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                out.add(
+                    RawMovieStream(
+                        streamUrl = "https://archive.org/download/$docId/$encodedPath",
+                        referer = "https://archive.org/",
+                        origin = "https://archive.org",
+                        isHls = false,
+                        qualityLabel = "${height}p Archive",
+                        qualityScore = height,
+                        audioLanguage = null
+                    )
+                )
+            }
+            if (out.isNotEmpty()) break
+        }
+        return out
+    }
+
+    /**
+     * Off-screen ad-blocked WebView sniffer used only when every direct JSON API returned zero sources.
+     * Captures `.m3u8` / `.mp4` network requests triggered inside embed players on main thread.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun extractWebViewEmbedSniffedCandidates(
+        tmdbId: String?,
+        parsed: ParsedTrackMeta
+    ): List<RawMovieStream> {
+        if (Looper.getMainLooper() == null) return emptyList()
+        val appContext = runCatching { CascadeApplication.instance.applicationContext }.getOrNull()
+            ?: return emptyList()
+
+        val idForEmbed = tmdbId?.takeIf { it.isNotBlank() }
+            ?: parsed.imdbId.takeIf { it.startsWith("tt") }
+            ?: return emptyList()
+        val embedUrls = buildList {
+            if (parsed.isSeries) {
+                add("https://vidsrc.su/embed/tv/$idForEmbed/${parsed.season}/${parsed.episode}")
+                add("https://player.autoembed.co/embed/tv/$idForEmbed/${parsed.season}/${parsed.episode}")
+                if (!tmdbId.isNullOrBlank()) {
+                    add("https://vidlink.pro/tv/$tmdbId/${parsed.season}/${parsed.episode}")
+                }
+            } else {
+                add("https://vidsrc.su/embed/movie/$idForEmbed")
+                add("https://player.autoembed.co/embed/movie/$idForEmbed")
+                if (!tmdbId.isNullOrBlank()) {
+                    add("https://vidlink.pro/movie/$tmdbId")
+                }
+            }
+        }
+        val adHosts = listOf(
+            "doubleclick", "googlesyndication", "google-analytics", "adsterra",
+            "popads", "popcash", "propeller", "exoclick", "juicyads", "yandex", "mc.yandex"
+        )
+
+        val sniffed = Collections.synchronizedList(mutableListOf<RawMovieStream>())
+        withTimeoutOrNull(11_000L) {
+            for (embedUrl in embedUrls) {
+                if (sniffed.isNotEmpty()) break
+                val originUri = runCatching {
+                    val u = URL(embedUrl)
+                    "${u.protocol}://${u.host}"
+                }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    withTimeoutOrNull(3_600L) {
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            val webView = runCatching { WebView(appContext) }.getOrNull()
+                            if (webView == null) {
+                                if (cont.isActive) cont.resume(Unit)
+                                return@suspendCancellableCoroutine
+                            }
+                            fun cleanup() {
+                                runCatching {
+                                    webView.stopLoading()
+                                    webView.loadUrl("about:blank")
+                                    webView.destroy()
+                                }
+                            }
+                            cont.invokeOnCancellation { cleanup() }
+                            val settings = webView.settings
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.userAgentString = BROWSER_UA
+
+                            webView.webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean = true
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    val low = reqUrl.lowercase(Locale.ROOT)
+                                    if (adHosts.any { low.contains(it) }) {
+                                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                    }
+                                    val isVideo = (low.contains(".m3u8") || low.contains(".mp4") ||
+                                        low.contains("/playlist") || low.contains("hakunaymatata")) &&
+                                        !low.contains("notice.mp4") && !low.contains(".jpg") &&
+                                        !low.contains(".png") && !low.contains(".webp") && !low.contains(".vtt")
+                                    if (isVideo && reqUrl.startsWith("http")) {
+                                        val headers = request?.requestHeaders.orEmpty()
+                                        val ref = headers["Referer"] ?: headers["referer"] ?: embedUrl
+                                        val orig = headers["Origin"] ?: headers["origin"] ?: originUri
+                                        sniffed.add(
+                                            RawMovieStream(
+                                                streamUrl = reqUrl,
+                                                referer = ref,
+                                                origin = orig,
+                                                isHls = low.contains(".m3u8") || low.contains("/playlist"),
+                                                qualityLabel = "Embed Sniffed",
+                                                qualityScore = qualityHeight(reqUrl) ?: 720,
+                                                keepExplicitHeaders = true
+                                            )
+                                        )
+                                        if (cont.isActive) {
+                                            cleanup()
+                                            cont.resume(Unit)
+                                        }
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+                            }
+                            webView.loadUrl(embedUrl)
+                        }
+                    }
+                }
+            }
+        }
+        return sniffed.toList()
+    }
+
     /**
      * Extracts streams from VidSrc Addon (Stremio-compatible addon format).
      * GET https://vidsrc-addon.vercel.app/stream/{movie|series}/{id}.json
@@ -1464,26 +1746,7 @@ object VidLinkRawMovieStreamer {
             timeoutMs = 8000,
             extraHeaders = mapOf("Accept" to "application/json")
         ) ?: return emptyList()
-        val streams = runCatching { JSONObject(body).optJSONArray("streams") }.getOrNull()
-            ?: return emptyList()
-        val out = mutableListOf<RawMovieStream>()
-        for (i in 0 until streams.length()) {
-            val s = streams.optJSONObject(i) ?: continue
-            val url = s.optString("url").trim().takeIf { it.startsWith("http") } ?: continue
-            val name = s.optString("name").ifBlank { s.optString("title").ifBlank { "VidSrc" } }
-            val isHls = url.contains(".m3u8", ignoreCase = true)
-            val score = qualityHeight(name) ?: Int.MAX_VALUE
-            out.add(RawMovieStream(
-                streamUrl = url,
-                referer = null,
-                origin = null,
-                isHls = isHls,
-                qualityLabel = "$name VidSrcAddon",
-                qualityScore = score,
-                audioLanguage = readSourceAudioLanguage(s, name)
-            ))
-        }
-        return out
+        return parseStremioAddonJson(body, "VidSrcAddon")
     }
 
     /**

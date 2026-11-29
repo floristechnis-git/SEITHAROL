@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingDeepLink by mutableStateOf<SeitharolDeepLinkHelper.DeepLinkTarget?>(null)
     private var openNotificationsRequest by mutableStateOf(false)
+    private var widgetNavRequest by mutableStateOf<String?>(null)
     var isInPiPMode by mutableStateOf(false)
         private set
     private var videoSourceRectHint: android.graphics.Rect? = null
@@ -275,6 +276,8 @@ class MainActivity : ComponentActivity() {
                         viewModel = viewModel,
                         openNotificationsRequest = openNotificationsRequest,
                         onNotificationsOpened = { openNotificationsRequest = false },
+                        widgetNavRequest = widgetNavRequest,
+                        onWidgetNavHandled = { widgetNavRequest = null },
                         isInPiPMode = isInPiPMode
                     )
                 }
@@ -294,6 +297,9 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("OPEN_NOTIFICATIONS_MODAL", false)) {
             openNotificationsRequest = true
         }
+        intent.getStringExtra(com.seitharol.widgets.SeitharolWidgetUpdater.EXTRA_WIDGET_NAV)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { widgetNavRequest = it }
         runCatching {
             SeitharolDeepLinkHelper.parseIncomingIntent(intent, this)?.let { target ->
                 pendingDeepLink = target

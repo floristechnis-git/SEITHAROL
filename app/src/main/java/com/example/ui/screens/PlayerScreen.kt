@@ -19,6 +19,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -690,7 +693,9 @@ fun PlayerScreen(
     var showDownloadOptionsSheet by remember { mutableStateOf(false) }
     var showVideoDescriptionSheet by remember { mutableStateOf(false) }
     var showPlayerMoreSheet by remember { mutableStateOf(false) }
+    var showMediaInfoEditor by remember { mutableStateOf(false) }
     val showFullscreenVideo by viewModel.isFullscreenVideo.collectAsState()
+    val isMovieTrack = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)
     var isVideoZoomCrop by remember { mutableStateOf(false) }
     var playerSkipFeedbackIsForward by remember { mutableStateOf<Boolean?>(null) }
     var playerSkipAccumulatedSec by remember { mutableIntStateOf(10) }
@@ -917,21 +922,44 @@ fun PlayerScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = { dismissPlayerSmoothly() },
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .testTag("player_collapse_btn")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SvgChevronIcon(isExpanded = true, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(
+                    onClick = { dismissPlayerSmoothly() },
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .testTag("player_collapse_btn")
+                ) {
+                    SvgChevronIcon(isExpanded = true, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                IconButton(
+                    onClick = {
+                        viewModel.stopPlayback()
+                        dismissPlayerSmoothly()
+                    },
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .testTag("player_close_media_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close media",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Top-Right Action Cluster: Like + 3-Dot More + Right-Most Share (unavailable for offline/local)
-            val canShareOrExploreOnline = !isOfflineMode && !track.isLocalOnlyTrack
+            // Top-Right Action Cluster: Like + 3-Dot More + Share (enabled for offline & online)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(0.dp)
@@ -963,11 +991,7 @@ fun PlayerScreen(
 
                 Surface(
                     onClick = { showPlayerMoreSheet = true },
-                    shape = if (canShareOrExploreOnline) {
-                        RoundedCornerShape(0.dp)
-                    } else {
-                        RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 14.dp, bottomEnd = 14.dp)
-                    },
+                    shape = RoundedCornerShape(0.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier
                         .size(40.dp)
@@ -983,30 +1007,28 @@ fun PlayerScreen(
                     }
                 }
 
-                if (canShareOrExploreOnline) {
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(22.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                    )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(22.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                )
 
-                    Surface(
-                        onClick = { onShareTrack(track.title) },
-                        shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 14.dp, bottomEnd = 14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("player_top_share_btn")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.Share,
-                                contentDescription = "Share",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                Surface(
+                    onClick = { onShareTrack(track.title) },
+                    shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 14.dp, bottomEnd = 14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("player_top_share_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = "Share",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -1049,15 +1071,10 @@ fun PlayerScreen(
         }
 
         // ────────────────────────────────────────────────────────────
-        // Middle Area: Lyrics OR 100%-Width Video Player OR Album Artwork (with App Logo Fallback)
+        // Middle Area & Controls (Adaptive 2-Pane on Expanded Landscape Tablets)
         // ────────────────────────────────────────────────────────────
-        if (showLyrics && !isVideoTrack) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-            ) {
+        val lyricsContentPane: @Composable (Modifier) -> Unit = { paneModifier ->
+            Column(modifier = paneModifier) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1093,30 +1110,60 @@ fun PlayerScreen(
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { showExpandedLyrics = true }
-                            .testTag("maximize_lyrics_btn")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { showMediaInfoEditor = true }
                         ) {
-                            FullscreenExpandSvgIcon(
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Fullscreen",
-                                fontFamily = SyneFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit Lyrics",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Edit",
+                                    fontFamily = SyneFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { showExpandedLyrics = true }
+                                .testTag("maximize_lyrics_btn")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                FullscreenExpandSvgIcon(
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Fullscreen",
+                                    fontFamily = SyneFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -1162,21 +1209,39 @@ fun PlayerScreen(
                                     fontFamily = OutfitFontFamily,
                                     fontSize = 15.sp
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { viewModel.ensureLyricsLoaded(forceRetry = true) }
-                                ) {
-                                    Text(
-                                        text = "Retry",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontFamily = OutfitFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { viewModel.ensureLyricsLoaded(forceRetry = true) }
+                                    ) {
+                                        Text(
+                                            text = "Retry",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontFamily = OutfitFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { showMediaInfoEditor = true }
+                                    ) {
+                                        Text(
+                                            text = "Add / Edit Lyrics",
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            fontFamily = OutfitFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1230,33 +1295,31 @@ fun PlayerScreen(
                     }
                 }
             }
-        } else if (isVideoTrack && !showFullscreenVideo) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                SeitharolRawVideoSurface(
-                    viewModel = viewModel,
-                    playerState = playerState,
-                    isZoomCrop = isVideoZoomCrop,
-                    onToggleZoomCrop = { isVideoZoomCrop = !isVideoZoomCrop },
-                    onMinimizePlayer = onDismiss,
-                    onEnterFullscreen = { viewModel.setFullscreenVideo(true) },
-                    onEnterPiP = {
-                        (context.findActivity() as? MainActivity)?.enterPiPMode()
-                    }
-                )
-            }
-        } else {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
+        }
+
+        val stageMediaPane: @Composable (Modifier) -> Unit = { paneModifier ->
+            if (isVideoTrack && !showFullscreenVideo) {
+                Box(
+                    modifier = paneModifier,
+                    contentAlignment = Alignment.Center
+                ) {
+                    SeitharolRawVideoSurface(
+                        viewModel = viewModel,
+                        playerState = playerState,
+                        isZoomCrop = isVideoZoomCrop,
+                        onToggleZoomCrop = { isVideoZoomCrop = !isVideoZoomCrop },
+                        onMinimizePlayer = onDismiss,
+                        onEnterFullscreen = { viewModel.setFullscreenVideo(true) },
+                        onEnterPiP = {
+                            (context.findActivity() as? MainActivity)?.enterPiPMode()
+                        }
+                    )
+                }
+            } else {
+                BoxWithConstraints(
+                    modifier = paneModifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                 var artworkAspectRatio by remember(track.id, track.artUrl) { mutableStateOf<Float?>(null) }
                 val scale by animateFloatAsState(
                     targetValue = if (playerState.isPlaying) 1f else 0.94f,
@@ -1274,12 +1337,8 @@ fun PlayerScreen(
                     animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                     label = "artwork_corner"
                 )
-                val rawRatio = artworkAspectRatio ?: if (track.isVideoTrack) (16f / 9f) else 1f
-                val resolvedRatio = when {
-                    track.isVideoTrack && rawRatio in 1.25f..1.42f -> 16f / 9f
-                    !track.isVideoTrack && rawRatio in 0.88f..1.14f -> 1f
-                    else -> rawRatio.coerceIn(0.6f, 1.9f)
-                }
+                // Audio cover artwork always locks cleanly to 1:1 square (crop removes 4:3/16:9 YouTube letterbox bars)
+                val resolvedRatio = 1f
                 val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 1f
                 val matchHeightFirst = containerRatio > resolvedRatio
 
@@ -1355,17 +1414,20 @@ fun PlayerScreen(
                     }
                 }
             }
+            }
         }
 
-        // ────────────────────────────────────────────────────────────
-        // Track Title & Artist Details (Auto-scrolling Marquee + Tap to Expand Full Name)
-        // ────────────────────────────────────────────────────────────
-        @OptIn(ExperimentalFoundationApi::class)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp)
-        ) {
+        val trackDetailsAndControlsPane: @Composable (Modifier) -> Unit = { paneModifier ->
+            Column(modifier = paneModifier) {
+                // ────────────────────────────────────────────────────────────
+                // Track Title & Artist Details (Auto-scrolling Marquee + Tap to Expand Full Name)
+                // ────────────────────────────────────────────────────────────
+                @OptIn(ExperimentalFoundationApi::class)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 8.dp)
+                ) {
             val canExpandTitle = isVideoTrack || isTitleOverflowing || isTitleExpanded
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1525,25 +1587,27 @@ fun PlayerScreen(
                 }
             }
 
-            val isRelatedAvailable = !isOfflineMode && !track.isLocalOnlyTrack
-            IconButton(
-                onClick = {
-                    if (isRelatedAvailable) {
-                        showRelated = true
-                    }
-                },
-                enabled = isRelatedAvailable,
-                modifier = Modifier.testTag("player_related_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Explore,
-                    contentDescription = "Related",
-                    tint = when {
-                        !isRelatedAvailable -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
-                        showRelated -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                )
+            if (!isMovieTrack) {
+                val isRelatedAvailable = !isOfflineMode && !track.isLocalOnlyTrack
+                IconButton(
+                    onClick = {
+                        if (isRelatedAvailable) {
+                            showRelated = true
+                        }
+                    },
+                    enabled = isRelatedAvailable,
+                    modifier = Modifier.testTag("player_related_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Explore,
+                        contentDescription = "Related",
+                        tint = when {
+                            !isRelatedAvailable -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
+                            showRelated -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
             }
             IconButton(onClick = { onAddToPlaylist(track) }) {
                 Icon(
@@ -1682,22 +1746,26 @@ fun PlayerScreen(
                 Box(contentAlignment = Alignment.Center) {
                     if (playerState.isBuffering) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            color = Color.White,
-                            strokeWidth = 2.8.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = when {
-                                playerState.isPlaying -> Icons.Default.Pause
-                                playerState.isEnded -> Icons.Default.Replay
-                                else -> Icons.Default.PlayArrow
-                            },
-                            contentDescription = if (playerState.isEnded) "Replay" else "Play/Pause",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(44.dp),
+                            color = Color.White.copy(alpha = if (playerState.isPausedWhileLoading) 0.55f else 0.92f),
+                            strokeWidth = 2.6.dp
                         )
                     }
+                    Icon(
+                        imageVector = when {
+                            playerState.isPlaying || (playerState.isBuffering && !playerState.isPausedWhileLoading) -> Icons.Default.Pause
+                            playerState.isEnded -> Icons.Default.Replay
+                            else -> Icons.Default.PlayArrow
+                        },
+                        contentDescription = when {
+                            playerState.isEnded -> "Replay"
+                            playerState.isBuffering && !playerState.isPausedWhileLoading -> "Pause while loading"
+                            playerState.isPausedWhileLoading -> "Resume playback"
+                            else -> "Play/Pause"
+                        },
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
                 }
             }
 
@@ -1760,6 +1828,78 @@ fun PlayerScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
+        val isTabletDevice = com.seitharol.ui.components.isTabletWindow()
+        val isWideLandscapePlayer = com.seitharol.ui.components.isExpandedLandscapeTablet()
+        if (isWideLandscapePlayer) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showLyrics && !isVideoTrack) {
+                    lyricsContentPane(
+                        Modifier
+                            .weight(1.05f)
+                            .fillMaxHeight()
+                    )
+                } else {
+                    stageMediaPane(
+                        Modifier
+                            .weight(1.05f)
+                            .fillMaxHeight()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    trackDetailsAndControlsPane(
+                        Modifier
+                            .widthIn(max = 540.dp)
+                            .fillMaxWidth()
+                    )
+                }
+            }
+        } else {
+            if (showLyrics && !isVideoTrack) {
+                lyricsContentPane(
+                    Modifier
+                        .weight(1f)
+                        .align(Alignment.CenterHorizontally)
+                        .then(
+                            if (isTabletDevice) Modifier.widthIn(max = 680.dp).fillMaxWidth()
+                            else Modifier.fillMaxWidth()
+                        )
+                        .padding(horizontal = 24.dp)
+                )
+            } else {
+                stageMediaPane(
+                    Modifier
+                        .weight(1f)
+                        .align(Alignment.CenterHorizontally)
+                        .then(
+                            if (isTabletDevice) Modifier.widthIn(max = 680.dp).fillMaxWidth()
+                            else Modifier.fillMaxWidth()
+                        )
+                )
+            }
+            trackDetailsAndControlsPane(
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .then(
+                        if (isTabletDevice) Modifier.widthIn(max = 600.dp).fillMaxWidth()
+                        else Modifier.fillMaxWidth()
+                    )
+            )
+        }
     }
 
     if (showQueue) {
@@ -1798,6 +1938,8 @@ fun PlayerScreen(
             onSetTrackQuality = { quality ->
                 viewModel.setTemporaryTrackQuality(quality)
             },
+            playbackSpeed = playerState.playbackSpeed,
+            onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
             onDismiss = { showAudioAdjustSheet = false }
         )
     }
@@ -1833,6 +1975,24 @@ fun PlayerScreen(
             viewModel = viewModel,
             playerState = playerState,
             onDismiss = { showExpandedLyrics = false }
+        )
+    }
+
+    if (showMediaInfoEditor) {
+        com.seitharol.ui.components.MediaInfoAndLyricsEditorDialog(
+            track = track,
+            currentLyricsLines = playerState.lyricLines,
+            onDismiss = { showMediaInfoEditor = false },
+            onSave = { newTitle, newArtist, newAlbum, newArtUrl, newLyricsText ->
+                viewModel.updateTrackInfoAndLyrics(
+                    track = track,
+                    newTitle = newTitle,
+                    newArtist = newArtist,
+                    newAlbum = newAlbum,
+                    newArtUrl = newArtUrl,
+                    newLyricsText = newLyricsText
+                )
+            }
         )
     }
 
@@ -1877,6 +2037,10 @@ fun PlayerScreen(
                 showPlayerMoreSheet = false
                 showVideoDescriptionSheet = true
             },
+            onEditInfoAndLyrics = {
+                showPlayerMoreSheet = false
+                showMediaInfoEditor = true
+            },
             onNavigateArtist = if (track.isNavigableArtist && !track.isLocalOnlyTrack) {
                 {
                     showPlayerMoreSheet = false
@@ -1884,12 +2048,10 @@ fun PlayerScreen(
                     viewModel.navigateToArtist(track.artist, isChannel = isVideoTrack)
                 }
             } else null,
-            onShare = if (!track.isLocalOnlyTrack) {
-                {
-                    showPlayerMoreSheet = false
-                    onShareTrack(track.title)
-                }
-            } else null,
+            onShare = {
+                showPlayerMoreSheet = false
+                onShareTrack(track.title)
+            },
             onDismiss = { showPlayerMoreSheet = false }
         )
     }
@@ -1911,6 +2073,7 @@ fun PlayerTrackOptionsSheet(
     onOpenSleepTimer: () -> Unit,
     onOpenDownloadOptions: () -> Unit,
     onOpenDetails: () -> Unit,
+    onEditInfoAndLyrics: (() -> Unit)? = null,
     onNavigateArtist: (() -> Unit)?,
     onShare: (() -> Unit)?,
     onDismiss: () -> Unit
@@ -2061,7 +2224,7 @@ fun PlayerTrackOptionsSheet(
             val repeatLabel = when (playerState.repeatMode) {
                 RepeatMode.OFF -> "Repeat: Off"
                 RepeatMode.ALL -> "Repeat: All Queue Tracks"
-                RepeatMode.ONE -> "Repeat: Loop Current Song (Repeat 1)"
+                RepeatMode.ONE -> "Repeat: Loop Current Media (Repeat 1)"
             }
             PixelSheetOptionRow(
                 icon = if (playerState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
@@ -2078,19 +2241,30 @@ fun PlayerTrackOptionsSheet(
                 onClick = onOpenQueue
             )
 
-            PixelSheetOptionRow(
-                icon = Icons.Default.Explore,
-                title = "Related Songs, Mixes & Artists",
-                subtitle = "Explore similar tracks, playlists, mixes & artists",
-                onClick = onOpenRelated
-            )
+            if (!com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)) {
+                PixelSheetOptionRow(
+                    icon = Icons.Default.Explore,
+                    title = "Related Media, Mixes & Artists",
+                    subtitle = "Explore similar videos, tracks, playlists & creators",
+                    onClick = onOpenRelated
+                )
+            }
+
+            if (onEditInfoAndLyrics != null) {
+                PixelSheetOptionRow(
+                    icon = Icons.Default.Edit,
+                    title = "Edit Info & Lyrics",
+                    subtitle = "Edit title, artist, cover or import offline .lrc lyrics",
+                    onClick = onEditInfoAndLyrics
+                )
+            }
 
             if (onNavigateArtist != null) {
                 val isVid = playerState.isVideoMode || track.isVideoTrack
                 PixelSheetOptionRow(
                     icon = if (isVid) Icons.Default.Tv else Icons.Default.Person,
                     title = if (isVid) "Visit Channel (${track.artist})" else "Go to Artist (${track.artist})",
-                    subtitle = "Explore songs, videos, albums & mixes",
+                    subtitle = "Explore videos, tracks, albums & mixes",
                     onClick = onNavigateArtist
                 )
             }
@@ -2604,7 +2778,7 @@ fun SeitharolRawVideoSurface(
     }
 
     val videoRatio = playerState.videoAspectRatio.takeIf { !it.isNaN() && !it.isInfinite() && it in 0.25f..4.0f } ?: (16f / 9f)
-    val frameCornerShape = RoundedCornerShape(14.dp)
+    val frameCornerShape = RoundedCornerShape(0.dp)
 
     val showThumbnailPlaceholder = track != null &&
         !playerState.isVideoFrameRendered &&
@@ -2825,6 +2999,18 @@ fun SeitharolRawVideoSurface(
                     }
 
                     if (showOverlayControls) {
+                        // Top Volume HUD + 1x/2x/3x speed strip on inline video frame
+                        com.seitharol.ui.components.SeitharolVideoVolumeAndSpeedHud(
+                            playbackSpeed = playerState.playbackSpeed,
+                            isMuted = playerState.isMuted,
+                            onToggleMute = { viewModel.toggleMute() },
+                            onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxWidth(0.68f)
+                                .padding(start = 8.dp, top = 6.dp)
+                        )
+
                         // Top-Right Quick Actions: Autoplay, In-App CC, Mute, PiP (no Lock control in non-fullscreen frame)
                         Row(
                             modifier = Modifier
@@ -2997,6 +3183,16 @@ fun SeitharolFullscreenVideoModal(
     var showFullscreenDescriptionSheet by remember { mutableStateOf(false) }
     val videoRatio = playerState.videoAspectRatio.takeIf { !it.isNaN() && !it.isInfinite() && it in 0.25f..4.0f } ?: (16f / 9f)
     val isPortraitVideo = videoRatio < 1.0f
+    var pinchZoomScale by remember(track.id) { mutableFloatStateOf(1f) }
+    var pinchPanX by remember(track.id) { mutableFloatStateOf(0f) }
+    var pinchPanY by remember(track.id) { mutableFloatStateOf(0f) }
+    LaunchedEffect(isZoomCrop) {
+        if (!isZoomCrop && pinchZoomScale > 1.02f) {
+            pinchZoomScale = 1f
+            pinchPanX = 0f
+            pinchPanY = 0f
+        }
+    }
 
     // Only re-ensure TextureView binding when track changes (avoid tearing down surface mid-rotation)
     LaunchedEffect(track.id) {
@@ -3157,15 +3353,44 @@ fun SeitharolFullscreenVideoModal(
                                 isDismissingMode = false
                             }
                         )
+                    }
+                    .pointerInput(isControlsLocked) {
+                        awaitEachGesture {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (isControlsLocked) break
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2 || pinchZoomScale > 1.02f) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    if (zoomChange != 1f || (pinchZoomScale > 1.02f && panChange != Offset.Zero)) {
+                                        val newScale = (pinchZoomScale * zoomChange).coerceIn(1f, 3.5f)
+                                        pinchZoomScale = newScale
+                                        if (newScale <= 1.02f) {
+                                            pinchPanX = 0f
+                                            pinchPanY = 0f
+                                        } else {
+                                            val maxX = size.width * (newScale - 1f) * 0.5f
+                                            val maxY = size.height * (newScale - 1f) * 0.5f
+                                            pinchPanX = (pinchPanX + panChange.x).coerceIn(-maxX, maxX)
+                                            pinchPanY = (pinchPanY + panChange.y).coerceIn(-maxY, maxY)
+                                        }
+                                        if (pressedCount >= 2) {
+                                            event.changes.forEach { if (it.pressed) it.consume() }
+                                        }
+                                    }
+                                }
+                                if (pressedCount == 0) break
+                            }
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
                 val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
                 val matchHeightFirst = containerRatio > videoRatio
+                val fillCoverScale = maxOf(containerRatio / videoRatio, videoRatio / containerRatio).coerceIn(1f, 3.0f)
                 val slightlyDifferentFullscreenAspect = kotlin.math.abs(containerRatio - videoRatio) / videoRatio <= 0.16f
-                val exactFullscreenAspectModifier = if (isZoomCrop || slightlyDifferentFullscreenAspect) {
-                    Modifier.fillMaxSize()
-                } else if (matchHeightFirst) {
+                val exactFullscreenAspectModifier = if (matchHeightFirst) {
                     Modifier
                         .fillMaxHeight()
                         .aspectRatio(videoRatio, matchHeightConstraintsFirst = true)
@@ -3178,11 +3403,15 @@ fun SeitharolFullscreenVideoModal(
                 // Subtle cinematic scale-back without hardware blur on TextureView
                 // (Modifier.blur on TextureView freezes SurfaceTexture buffers on Android GPUs).
                 val videoShelfScale = 1f - (0.04f * drawerProgress.value)
+                val effectiveBaseScale = if (pinchZoomScale > 1.02f) pinchZoomScale else if (isZoomCrop || slightlyDifferentFullscreenAspect) fillCoverScale else 1f
+                val combinedScale = effectiveBaseScale * videoShelfScale
                 Box(
                     modifier = exactFullscreenAspectModifier
                         .graphicsLayer {
-                            scaleX = videoShelfScale
-                            scaleY = videoShelfScale
+                            scaleX = combinedScale
+                            scaleY = combinedScale
+                            translationX = pinchPanX
+                            translationY = pinchPanY
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -3482,6 +3711,18 @@ fun SeitharolFullscreenVideoModal(
                                 }
                             }
 
+                            // Top Center-Left Custom Volume Slider + 1x/2x/3x Speed HUD
+                            com.seitharol.ui.components.SeitharolVideoVolumeAndSpeedHud(
+                                playbackSpeed = playerState.playbackSpeed,
+                                isMuted = playerState.isMuted,
+                                onToggleMute = { viewModel.toggleMute() },
+                                onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 54.dp)
+                                    .widthIn(min = 250.dp, max = 380.dp)
+                            )
+
                             // Center Transport Controls: Exact YouTube Circular Buttons
                             Row(
                                 modifier = Modifier.align(Alignment.Center),
@@ -3528,22 +3769,21 @@ fun SeitharolFullscreenVideoModal(
                                     Box(contentAlignment = Alignment.Center) {
                                         if (playerState.isBuffering) {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(28.dp),
-                                                color = Color.White,
-                                                strokeWidth = 2.8.dp
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = when {
-                                                    playerState.isPlaying -> Icons.Default.Pause
-                                                    playerState.isEnded -> Icons.Default.Replay
-                                                    else -> Icons.Default.PlayArrow
-                                                },
-                                                contentDescription = "Play/Pause",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(36.dp)
+                                                modifier = Modifier.size(44.dp),
+                                                color = Color.White.copy(alpha = if (playerState.isPausedWhileLoading) 0.55f else 0.92f),
+                                                strokeWidth = 2.6.dp
                                             )
                                         }
+                                        Icon(
+                                            imageVector = when {
+                                                playerState.isPlaying || (playerState.isBuffering && !playerState.isPausedWhileLoading) -> Icons.Default.Pause
+                                                playerState.isEnded -> Icons.Default.Replay
+                                                else -> Icons.Default.PlayArrow
+                                            },
+                                            contentDescription = "Play/Pause",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(34.dp)
+                                        )
                                     }
                                 }
 
@@ -3621,7 +3861,15 @@ fun SeitharolFullscreenVideoModal(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Surface(
-                                            onClick = onToggleZoomCrop,
+                                            onClick = {
+                                                if (pinchZoomScale > 1.02f) {
+                                                    pinchZoomScale = 1f
+                                                    pinchPanX = 0f
+                                                    pinchPanY = 0f
+                                                } else {
+                                                    onToggleZoomCrop()
+                                                }
+                                            },
                                             shape = RoundedCornerShape(8.dp),
                                             color = Color.White.copy(alpha = 0.14f)
                                         ) {
@@ -3637,7 +3885,11 @@ fun SeitharolFullscreenVideoModal(
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                                 Text(
-                                                    text = if (isZoomCrop) "Crop" else "Fit",
+                                                    text = when {
+                                                        pinchZoomScale > 1.02f -> "${String.format(java.util.Locale.US, "%.1f", pinchZoomScale)}x"
+                                                        isZoomCrop -> "Fill"
+                                                        else -> "Fit"
+                                                    },
                                                     color = Color.White,
                                                     fontSize = 11.sp,
                                                     fontFamily = OutfitFontFamily,
@@ -4361,22 +4613,21 @@ fun ExpandedLyricsModal(
                                 Box(contentAlignment = Alignment.Center) {
                                     if (playerState.isBuffering) {
                                         CircularProgressIndicator(
-                                            modifier = Modifier.size(24.dp),
-                                            color = Color.White,
-                                            strokeWidth = 2.5.dp
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = when {
-                                                playerState.isPlaying -> Icons.Default.Pause
-                                                playerState.isEnded -> Icons.Default.Replay
-                                                else -> Icons.Default.PlayArrow
-                                            },
-                                            contentDescription = if (playerState.isEnded) "Replay" else "Play/Pause",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(30.dp)
+                                            modifier = Modifier.size(38.dp),
+                                            color = Color.White.copy(alpha = if (playerState.isPausedWhileLoading) 0.55f else 0.92f),
+                                            strokeWidth = 2.4.dp
                                         )
                                     }
+                                    Icon(
+                                        imageVector = when {
+                                            playerState.isPlaying || (playerState.isBuffering && !playerState.isPausedWhileLoading) -> Icons.Default.Pause
+                                            playerState.isEnded -> Icons.Default.Replay
+                                            else -> Icons.Default.PlayArrow
+                                        },
+                                        contentDescription = if (playerState.isEnded) "Replay" else "Play/Pause",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(28.dp)
+                                    )
                                 }
                             }
 
@@ -4407,6 +4658,8 @@ fun PlayerAudioAdjustmentSheet(
     settingsManager: AppSettingsManager,
     currentTrackQuality: com.seitharol.data.resolver.AudioQuality? = null,
     onSetTrackQuality: (com.seitharol.data.resolver.AudioQuality) -> Unit = {},
+    playbackSpeed: Float = 1.0f,
+    onSelectSpeed: (Float) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val state by settingsManager.state.collectAsState()
@@ -4556,7 +4809,20 @@ fun PlayerAudioAdjustmentSheet(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             Text(
-                text = "Track Quality (Current Song)",
+                text = "Playback Speed",
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            com.seitharol.ui.components.SeitharolSpeedSelectorRow(
+                playbackSpeed = playbackSpeed,
+                onSelectSpeed = onSelectSpeed
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Text(
+                text = "Track Quality (Current Media)",
                 fontWeight = FontWeight.SemiBold,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface

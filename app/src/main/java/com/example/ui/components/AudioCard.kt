@@ -291,7 +291,7 @@ fun TrackCard(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    // Title — full width, wraps up to 2 lines
+                    // Title — full width, wraps up to 3 lines for Movies, YouTube, Local MP4
                     Text(
                         text = track.title,
                         color = SeitharolTextPrimary,
@@ -299,14 +299,14 @@ fun TrackCard(
                         lineHeight = 20.sp,
                         fontFamily = OutfitFontFamily,
                         fontWeight = if (isPlaying || isHighlightedOfficial) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(end = 4.dp)
                     )
                     Spacer(modifier = Modifier.height(3.dp))
-                    // Metadata row + Like + More in same line (relocated beside metadata)
+                    // Metadata row + 3-dot overflow menu (Like icon omitted on 16:9 stacked cards)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -331,24 +331,6 @@ fun TrackCard(
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-
-                        // Like icon button
-                        IconButton(
-                            onClick = {
-                                dismissKeyboardIfOpen()
-                                onLikeClick()
-                            },
-                            modifier = Modifier
-                                .size(30.dp)
-                                .testTag("track_like_btn_${track.id}")
-                        ) {
-                            Icon(
-                                imageVector = if (track.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = if (track.isLiked) "Unlike" else "Like",
-                                tint = if (track.isLiked) SeitharolRedHeart else SeitharolTextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
 
                         // 3-dot overflow icon button
                         Box {
@@ -406,7 +388,7 @@ fun TrackCard(
                     modifier = Modifier
                         .width(126.dp)
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(0.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -859,27 +841,18 @@ private fun VideoStackedDropdownMenu(
                 )
             }
         }
-        if (!track.isLocalOnlyTrack) {
-            DropdownMenuItem(
-                text = { Text("Share", color = MaterialTheme.colorScheme.onSurface) },
-                leadingIcon = { Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                onClick = {
-                    onDismiss(); dismissKeyboardIfOpen()
-                    if (onShareClick != null) {
-                        onShareClick()
-                    } else {
-                        runCatching {
-                            val shareMsg = SeitharolDeepLinkHelper.buildTrackShareMessage(track)
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, shareMsg)
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share Track"))
-                        }
-                    }
+        DropdownMenuItem(
+            text = { Text("Share", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = { Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            onClick = {
+                onDismiss(); dismissKeyboardIfOpen()
+                if (onShareClick != null) {
+                    onShareClick()
+                } else {
+                    com.seitharol.util.ShareMediaHelper.shareTrack(context, track)
                 }
-            )
-        }
+            }
+        )
         if (onRemoveFromPlaylistClick != null) {
             DropdownMenuItem(
                 text = { Text("Remove from Playlist", color = SeitharolRedHeart) },

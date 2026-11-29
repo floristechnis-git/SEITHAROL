@@ -71,11 +71,14 @@ class MediaPlaybackService : Service() {
         private const val TAG = "MediaPlaybackService"
         const val CHANNEL_ID = "seitharol_playback_channel"
         const val NOTIFICATION_ID = 1001
+        const val SLEEP_TIMER_NOTIF_ID = 2002
 
         const val ACTION_PLAY_PAUSE = "com.example.ACTION_PLAY_PAUSE"
         const val ACTION_PREV = "com.example.ACTION_PREV"
         const val ACTION_NEXT = "com.example.ACTION_NEXT"
         const val ACTION_STOP = "com.example.ACTION_STOP"
+        const val ACTION_SLEEP_TIMER_TOGGLE = "com.example.ACTION_SLEEP_TIMER_TOGGLE"
+        const val ACTION_SLEEP_TIMER_CANCEL = "com.example.ACTION_SLEEP_TIMER_CANCEL"
 
         var playerManager: AudioPlayerManager? = null
         @Volatile var isRunning: Boolean = false
@@ -249,8 +252,12 @@ class MediaPlaybackService : Service() {
                             lastStateTimestampMs = nowMs
                             syncMediaSessionState(track, state.isPlaying, state.isBuffering)
                             loadArtAndNotify(track, state.isPlaying, state.isBuffering)
+                            runCatching { com.seitharol.widgets.SeitharolWidgetUpdater.requestAllWidgetsUpdate(this@MediaPlaybackService, state) }
                         }
+                        syncSleepTimerNotification(state.sleepTimerRemainingMs, state.sleepTimerPaused)
                     } else {
+                        syncSleepTimerNotification(0L, false)
+                        runCatching { com.seitharol.widgets.SeitharolWidgetUpdater.requestAllWidgetsUpdate(this@MediaPlaybackService, state) }
                         lockReleaseJob?.cancel()
                         stopAndRemoveNotification()
                     }
@@ -307,6 +314,12 @@ class MediaPlaybackService : Service() {
             ACTION_NEXT -> {
                 acquireWakeAndWifiLocks()
                 playerManager?.next()
+            }
+            ACTION_SLEEP_TIMER_TOGGLE -> {
+                playerManager?.toggleSleepTimerPause()
+            }
+            ACTION_SLEEP_TIMER_CANCEL -> {
+                playerManager?.cancelSleepTimer()
             }
             else -> {
                 startForegroundSynchronously()
@@ -569,6 +582,60 @@ class MediaPlaybackService : Service() {
         } catch (e: Throwable) {
             Log.e(TAG, "updateNotification failed: ${e.message}", e)
         }
+    }
+
+    private fun formatSleepCountdown(remainingMs: Long): String {
+        val totalSec = ((remainingMs.coerceAtLeast(0L) + 999L) / 1000L)
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0L) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(java.util.Locale.US, "%02d:%02d", m, s)
+    }
+
+    private fun syncSleepTimerNotification(remainingMs: Long, isPaused: Boolean) {
+        if (isTerminating || isAppClosing) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (remainingMs <= 0L) {
+            nm.cancel(SLEEP_TIMER_NOTIF_ID)
+            return
+        }
+        val toggleIntent = Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_SLEEP_TIMER_TOGGLE }
+        val togglePending = PendingIntent.getService(
+            this, 10, toggleIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val cancelIntent = Intent(this, MediaPlaybackService::class.java).apply { action = ACTION_SLEEP_TIMER_CANCEL }
+        val cancelPending = PendingIntent.getService(
+            this, 11, cancelIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 12, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val timeText = formatSleepCountdown(remainingMs)
+        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(resolveConsistentSmallIcon())
+            .setContentTitle(if (isPaused) "Sleep timer paused ($timeText)" else "Sleep timer • $timeText")
+            .setContentText(if (isPaused) "Tap Resume to continue countdown" else "Playback stops automatically in $timeText")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(!isPaused)
+            .setUsesChronometer(!isPaused)
+            .setChronometerCountDown(!isPaused)
+            .setWhen(System.currentTimeMillis() + remainingMs)
+            .setContentIntent(openPending)
+            .addAction(
+                if (isPaused) R.drawable.ic_play else R.drawable.ic_pause,
+                if (isPaused) "Resume" else "Pause",
+                togglePending
+            )
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPending)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        runCatching { nm.notify(SLEEP_TIMER_NOTIF_ID, notif) }
     }
 
     private fun createNotificationChannel() {

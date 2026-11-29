@@ -121,6 +121,10 @@ fun LibraryScreen(
             .testTag("library_screen")
     ) {
         LazyColumn(
+            modifier = Modifier
+                .widthIn(max = 980.dp)
+                .fillMaxSize()
+                .align(Alignment.TopCenter),
             contentPadding = PaddingValues(bottom = 215.dp)
         ) {
             item {
@@ -388,14 +392,14 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Liked Songs",
+                                text = "Liked Media",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = SeitharolDark,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${likedTracks.size} songs • Auto Playlist",
+                                text = "${likedTracks.size} items • Auto Collection",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SeitharolTextSecondary
                             )
@@ -421,7 +425,7 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Downloaded Music",
+                                text = "Downloaded Media",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = SeitharolDark,
                                 maxLines = 1,
@@ -431,11 +435,11 @@ fun LibraryScreen(
                             val dlAudioCount = (downloadedTracks.size - dlVideoCount).coerceAtLeast(0)
                             val dlSummaryText = buildString {
                                 if (dlAudioCount > 0 && dlVideoCount > 0) {
-                                    append("$dlAudioCount song${if (dlAudioCount == 1) "" else "s"} • $dlVideoCount MP4 video${if (dlVideoCount == 1) "" else "s"}")
+                                    append("$dlAudioCount audio • $dlVideoCount MP4 video${if (dlVideoCount == 1) "" else "s"}")
                                 } else if (dlVideoCount > 0) {
                                     append("$dlVideoCount MP4 video${if (dlVideoCount == 1) "" else "s"}")
                                 } else {
-                                    append("$dlAudioCount offline song${if (dlAudioCount == 1) "" else "s"}")
+                                    append("$dlAudioCount offline audio item${if (dlAudioCount == 1) "" else "s"}")
                                 }
                                 if (inProgressCount > 0) append(" • $inProgressCount downloading...")
                             }
@@ -515,7 +519,7 @@ fun LibraryScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "${pl.trackCount} songs" + if (pl.description.isNotBlank()) " • ${pl.description}" else "",
+                                text = "${pl.trackCount} items" + if (pl.description.isNotBlank()) " • ${pl.description}" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SeitharolTextSecondary,
                                 maxLines = 1,
@@ -561,7 +565,7 @@ fun LibraryScreen(
                                 )
                                 val ctx = LocalContext.current
                                 DropdownMenuItem(
-                                    text = { Text("Share Playlist (Online Songs)", color = MaterialTheme.colorScheme.onSurface) },
+                                    text = { Text("Share Playlist (Online Media)", color = MaterialTheme.colorScheme.onSurface) },
                                     leadingIcon = { Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = {
                                         showItemMenu = false
@@ -570,7 +574,7 @@ fun LibraryScreen(
                                             if (onlineOnly.isEmpty()) {
                                                 android.widget.Toast.makeText(
                                                     ctx,
-                                                    "No online (YouTube/JioSaavn) songs to share. Offline device files are excluded.",
+                                                    "No online (YouTube/JioSaavn) media to share. Offline device files are excluded.",
                                                     android.widget.Toast.LENGTH_LONG
                                                 ).show()
                                             } else {
@@ -654,82 +658,13 @@ fun ClampedSwipeToDeleteRow(
     actionLabel: String = "Remove",
     content: @Composable () -> Unit
 ) {
-    val currentOnDelete by rememberUpdatedState(onDelete)
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val maxRevealPx = with(density) { -104.dp.toPx() }
-    val fullSwipeTriggerPx = with(density) { -210.dp.toPx() }
-    val offsetX = remember { Animatable(0f) }
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        val isSwiping = offsetX.value < -4f
-        if (isSwiping) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF850101))
-                    .clickable {
-                        scope.launch {
-                            offsetX.snapTo(0f)
-                            currentOnDelete()
-                        }
-                    }
-                    .padding(end = 16.dp),
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            offsetX.snapTo(0f)
-                            currentOnDelete()
-                        }
-                    }
-                ) {
-                    Text(
-                        text = actionLabel,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp
-                    )
-                }
-            }
-        }
-
-        Surface(
-            modifier = Modifier
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            scope.launch {
-                                if (offsetX.value <= fullSwipeTriggerPx * 0.9f) {
-                                    offsetX.snapTo(0f)
-                                    currentOnDelete()
-                                } else {
-                                    val target = if (offsetX.value < maxRevealPx * 0.40f) maxRevealPx else 0f
-                                    offsetX.animateTo(target)
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { offsetX.animateTo(0f) }
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val clamped = (offsetX.value + dragAmount).coerceIn(fullSwipeTriggerPx, 0f)
-                            scope.launch { offsetX.snapTo(clamped) }
-                        }
-                    )
-                },
-            shape = RoundedCornerShape(14.dp),
-            color = SeitharolBg
-        ) {
-            content()
-        }
-    }
+    com.seitharol.ui.components.ClampedSwipeToRevealDeleteRow(
+        onDelete = onDelete,
+        actionLabel = actionLabel,
+        cornerRadius = 14.dp,
+        containerColor = SeitharolBg,
+        content = content
+    )
 }
 
 @Composable

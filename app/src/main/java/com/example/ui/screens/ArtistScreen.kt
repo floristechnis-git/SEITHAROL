@@ -174,7 +174,7 @@ fun ArtistScreen(
                 if (offlineArtistTracks.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Downloaded Songs by $artistName (${offlineArtistTracks.size})",
+                        text = "Downloaded Media by $artistName (${offlineArtistTracks.size})",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
@@ -214,7 +214,7 @@ fun ArtistScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Connect to the internet to explore full videos, songs, and playlists for $artistName.",
+                                text = "Connect to the internet to explore full videos, music, and playlists for $artistName.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                                 fontSize = 13.sp

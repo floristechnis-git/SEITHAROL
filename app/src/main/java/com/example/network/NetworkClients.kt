@@ -1753,30 +1753,15 @@ object NetworkClients {
      * with instrumental gap support and inline word-sync tag cleanup.
      */
     /**
-     * Automatically calibrates lyric line timestamps when the LRC track duration or last cue timestamp
-     * differs slightly from the playing audio stream's hardware duration, eliminating lyrics speed mismatch.
+     * Preserves authentic authored `[mm:ss.xx]` timestamps rather than linearly warping cues across
+     * minor intro/outro duration differences, which previously drifted chorus timing late in songs.
      */
     fun calibrateLyricsToTargetDuration(
         lines: List<LyricsLine>,
         sourceDurationMs: Long,
         targetDurationMs: Long
     ): List<LyricsLine> {
-        if (lines.size < 3 || targetDurationMs <= 30_000L) return lines
-        val lastTimestampMs = lines.lastOrNull { !it.isInstrumental && it.text.isNotBlank() }?.timestampMs ?: return lines
-        val effectiveSourceDurMs = when {
-            sourceDurationMs > 30_000L -> sourceDurationMs
-            lastTimestampMs > targetDurationMs -> lastTimestampMs + 3_000L
-            else -> 0L
-        }
-        if (effectiveSourceDurMs <= 30_000L) return lines
-        val diffMs = abs(targetDurationMs - effectiveSourceDurMs)
-        if (diffMs < 450L) return lines
-        val ratio = targetDurationMs.toDouble() / effectiveSourceDurMs.toDouble()
-        if (ratio !in 0.85..1.18) return lines
-        return lines.map { line ->
-            if (line.timestampMs <= 0L) line
-            else line.copy(timestampMs = (line.timestampMs.toDouble() * ratio).toLong().coerceAtLeast(0L))
-        }
+        return lines
     }
 
     fun parseLrc(lrcText: String): List<LyricsLine> {

@@ -405,6 +405,7 @@ class DownloadPreferencesAndService(private val context: Context) {
             val localMusicTrack = track.copy(
                 source = TrackSource.LOCAL_FILE,
                 sourceId = canonicalId,
+                album = if (format == DownloadFormat.VIDEO) "MP4 Video" else track.album,
                 isPlayableNatively = true,
                 localPath = validInternalFile.absolutePath
             )

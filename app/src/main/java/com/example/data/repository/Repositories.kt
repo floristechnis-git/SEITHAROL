@@ -128,15 +128,63 @@ class MusicRepository(
     suspend fun toggleLike(track: Track) = withContext(Dispatchers.IO) {
         val existing = trackDao.getTrackById(track.id)
         if (existing == null) {
-            val newTrack = track.copy(isLiked = true)
+            val newTrack = track.copy(
+                isLiked = true,
+                isDownloaded = if (track.isLocalOnlyTrack) false else track.isDownloaded
+            )
             trackDao.insertTrack(newTrack.toEntity())
         } else {
-            trackDao.setLiked(track.id, !existing.isLiked)
+            val nextLiked = !existing.isLiked
+            if (track.isLocalOnlyTrack && existing.isDownloaded) {
+                trackDao.insertTrack(existing.copy(isLiked = nextLiked, isDownloaded = false))
+            } else {
+                trackDao.setLiked(track.id, nextLiked)
+            }
         }
     }
 
     suspend fun toggleLike(id: String, current: Boolean) = withContext(Dispatchers.IO) {
         trackDao.setLiked(id, !current)
+    }
+
+    suspend fun updateTrackLyrics(track: Track, lyrics: String) = withContext(Dispatchers.IO) {
+        val existing = trackDao.getTrackById(track.id)
+        if (existing == null) {
+            trackDao.insertTrack(track.copy(lyrics = lyrics).toEntity())
+        } else {
+            trackDao.updateTrackLyrics(track.id, lyrics)
+        }
+    }
+
+    suspend fun updateTrackInfoAndLyrics(
+        track: Track,
+        title: String,
+        artist: String,
+        album: String,
+        artUrl: String,
+        lyrics: String
+    ) = withContext(Dispatchers.IO) {
+        val existing = trackDao.getTrackById(track.id)
+        if (existing == null) {
+            trackDao.insertTrack(
+                track.copy(
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    artUrl = artUrl,
+                    lyrics = lyrics
+                ).toEntity()
+            )
+        } else {
+            trackDao.updateTrackInfoAndLyrics(
+                id = track.id,
+                title = title,
+                artist = artist,
+                album = album,
+                artUrl = artUrl,
+                lyrics = lyrics
+            )
+        }
     }
 
     fun getPlaylists(): Flow<List<Playlist>> = playlistDao.getAllPlaylists().map { list ->

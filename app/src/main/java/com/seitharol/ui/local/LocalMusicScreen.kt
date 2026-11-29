@@ -1,12 +1,8 @@
 package com.seitharol.ui.local
 
 import android.Manifest
-import android.content.ContentUris
-import android.content.Context
 import android.content.pm.PackageManager
-import android.media.MediaMetadataRetriever
 import android.os.Build
-import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,14 +32,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.data.model.Track
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.SeitharolRedHeart
 import com.example.ui.theme.SyneFontFamily
+import com.seitharol.data.local.LocalMediaScanner
 import com.seitharol.data.resolver.CandidateStream
 import com.seitharol.domain.model.NormalizedTrack
 import com.seitharol.ui.components.UniversalMediaThumbnail
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Composable
 fun LocalMusicScreen(
@@ -110,7 +106,7 @@ fun LocalMusicScreen(
     // Always scan MediaStore & device folders on entry and whenever permission or rescan is triggered
     LaunchedEffect(hasStoragePermission, scanTriggerCount) {
         isScanningDevice = true
-        scannedDeviceTracks = scanDeviceMediaFiles(context)
+        scannedDeviceTracks = LocalMediaScanner.scanDeviceMediaCandidates(context)
         isScanningDevice = false
     }
 
@@ -365,7 +361,7 @@ fun LocalMusicScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Scanning device storage for songs & videos...",
+                        text = "Scanning device storage for music, audio & videos...",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -383,7 +379,7 @@ fun LocalMusicScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "No songs found in this category",
+                        text = "No media found in this category",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -394,373 +390,72 @@ fun LocalMusicScreen(
             }
         }
 
+        val videoCols = com.seitharol.ui.components.adaptiveGridColumnCount(isVideo = true)
+        val localCols = if (orderedDisplayedTracks.any {
+                it.videoType == "MUSIC_VIDEO_TYPE_OMV" ||
+                    it.videoId.lowercase().endsWith(".mp4") ||
+                    it.videoId.lowercase().contains("/video/")
+            }
+        ) {
+            videoCols
+        } else if (com.seitharol.ui.components.isTabletWindow()) {
+            2
+        } else {
+            1
+        }
+        val tabletPad = com.seitharol.ui.components.adaptiveContentHorizontalPadding()
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 215.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            itemsIndexed(orderedDisplayedTracks, key = { idx, track -> "local_${track.videoId}_$idx" }) { index, track ->
-                val isVideoItem = track.videoType == "MUSIC_VIDEO_TYPE_OMV" ||
-                    track.videoId.lowercase().endsWith(".mp4") ||
-                    track.videoId.lowercase().contains("/video/")
-                val mappedId = if (isVideoItem) "vidfile_${track.videoId.hashCode()}" else "local_${track.videoId.hashCode()}"
-                val isLiked = mappedId in likedTrackIds
-                val durFormatted = formatLocalDuration(track.durationSeconds)
-
-                var showLocalMenu by remember { mutableStateOf(false) }
-                val folderSuffix = track.albumName?.takeIf {
-                    it.isNotBlank() && !it.equals("MP4 Video", true)
-                }?.let { " • $it" }.orEmpty()
-
-                val itemShape = if (isVideoItem) RoundedCornerShape(0.dp) else RoundedCornerShape(14.dp)
-                Surface(
-                    shape = itemShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (!isVideoItem) Modifier.padding(horizontal = 16.dp) else Modifier)
-                        .clip(itemShape)
-                        .clickable {
-                            if (onPlayLocalQueue != null) {
-                                onPlayLocalQueue(orderedDisplayedTracks, index)
-                            } else {
-                                onPlayLocalTrack(track)
-                            }
-                        }
-                ) {
-                    if (isVideoItem) {
-                        // Edge-to-edge 16:9 Video Frame for local MP4s with full-width 2-line title and Like + 3-dot below second line
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(0.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                UniversalMediaThumbnail(
-                                    artUrl = track.thumbnailUrl,
-                                    localPath = track.videoId,
-                                    isVideo = true,
-                                    contentDescription = track.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color.Black.copy(alpha = 0.52f),
-                                    modifier = Modifier.size(42.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = "Play Video",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(5.dp),
-                                    color = Color.Black.copy(alpha = 0.80f),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(8.dp)
-                                ) {
-                                    Text(
-                                        text = durFormatted,
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontFamily = OutfitFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${track.artist}$folderSuffix • $durFormatted",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    IconButton(
-                                        onClick = { onToggleLikeLocalTrack(track) },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                            contentDescription = if (isLiked) "Unlike" else "Like",
-                                            tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Box {
-                                        IconButton(
-                                            onClick = { showLocalMenu = true },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.MoreVert,
-                                                contentDescription = "More Options",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = showLocalMenu,
-                                            onDismissRequest = { showLocalMenu = false },
-                                            modifier = Modifier
-                                                .widthIn(min = 240.dp, max = 295.dp)
-                                                .background(MaterialTheme.colorScheme.surface)
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Play Now", color = MaterialTheme.colorScheme.onSurface) },
-                                                leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary) },
-                                                onClick = {
-                                                    showLocalMenu = false
-                                                    if (onPlayLocalQueue != null) onPlayLocalQueue(orderedDisplayedTracks, index)
-                                                    else onPlayLocalTrack(track)
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Play Next", color = MaterialTheme.colorScheme.onSurface) },
-                                                leadingIcon = { Icon(Icons.Default.PlaylistPlay, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                                onClick = { showLocalMenu = false; onPlayNextLocalTrack(track) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Add to Queue", color = MaterialTheme.colorScheme.onSurface) },
-                                                leadingIcon = { Icon(Icons.Default.QueueMusic, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                                onClick = { showLocalMenu = false; onAddLocalTrackToQueue(track) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(if (isLiked) "Remove from Liked Songs" else "Save to Liked Songs", color = MaterialTheme.colorScheme.onSurface) },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                                        null,
-                                                        tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                },
-                                                onClick = { showLocalMenu = false; onToggleLikeLocalTrack(track) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Add to Playlist", color = MaterialTheme.colorScheme.onSurface) },
-                                                leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                                onClick = { showLocalMenu = false; trackPendingPlaylistAdd = track }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
+            if (localCols > 1) {
+                val indexedChunked = orderedDisplayedTracks.mapIndexed { idx, trk -> idx to trk }.chunked(localCols)
+                itemsIndexed(indexedChunked, key = { rowIdx, row -> "local_row_${row.first().second.videoId}_$rowIdx" }) { _, rowPairs ->
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = tabletPad),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            UniversalMediaThumbnail(
-                                artUrl = track.thumbnailUrl,
-                                localPath = track.videoId,
-                                isVideo = false,
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                        rowPairs.forEach { (index, track) ->
+                            LocalMediaItemCard(
+                                index = index,
+                                track = track,
+                                orderedDisplayedTracks = orderedDisplayedTracks,
+                                likedTrackIds = likedTrackIds,
+                                isGridCell = true,
+                                onPlayLocalTrack = onPlayLocalTrack,
+                                onPlayLocalQueue = onPlayLocalQueue,
+                                onPlayNextLocalTrack = onPlayNextLocalTrack,
+                                onAddLocalTrackToQueue = onAddLocalTrackToQueue,
+                                onToggleLikeLocalTrack = onToggleLikeLocalTrack,
+                                onRequestAddToPlaylist = { trackPendingPlaylistAdd = it },
+                                modifier = Modifier.weight(1f)
                             )
                         }
-
-                        Spacer(modifier = Modifier.width(12.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "${track.artist}$folderSuffix • $durFormatted",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // Connected Split-Action Pill (Like + Complete Unified 3-Dot Options Menu)
-                        Surface(
-                            onClick = { onToggleLikeLocalTrack(track) },
-                            shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 0.dp, bottomEnd = 0.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = if (isLiked) "Unlike" else "Like",
-                                    tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(20.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        )
-
-                        Box {
-                            Surface(
-                                onClick = { showLocalMenu = true },
-                                shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 10.dp, bottomEnd = 10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = "More Options",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = showLocalMenu,
-                                onDismissRequest = { showLocalMenu = false },
-                                modifier = Modifier
-                                    .widthIn(min = 240.dp, max = 295.dp)
-                                    .background(MaterialTheme.colorScheme.surface)
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        text = track.title,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontFamily = SyneFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 18.sp,
-                                        maxLines = 4,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "${track.artist} • $durFormatted",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontFamily = OutfitFontFamily,
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                                DropdownMenuItem(
-                                    text = { Text("Play Now", color = MaterialTheme.colorScheme.onSurface) },
-                                    leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showLocalMenu = false
-                                        if (onPlayLocalQueue != null) {
-                                            onPlayLocalQueue(orderedDisplayedTracks, index)
-                                        } else {
-                                            onPlayLocalTrack(track)
-                                        }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Play Next", color = MaterialTheme.colorScheme.onSurface) },
-                                    leadingIcon = { Icon(Icons.Default.PlaylistPlay, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    onClick = {
-                                        showLocalMenu = false
-                                        onPlayNextLocalTrack(track)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Add to Queue", color = MaterialTheme.colorScheme.onSurface) },
-                                    leadingIcon = { Icon(Icons.Default.QueueMusic, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    onClick = {
-                                        showLocalMenu = false
-                                        onAddLocalTrackToQueue(track)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (isLiked) "Remove from Liked Songs" else "Save to Liked Songs",
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                            null,
-                                            tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    onClick = {
-                                        showLocalMenu = false
-                                        onToggleLikeLocalTrack(track)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Add to Playlist", color = MaterialTheme.colorScheme.onSurface) },
-                                    leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    onClick = {
-                                        showLocalMenu = false
-                                        trackPendingPlaylistAdd = track
-                                    }
-                                )
-                            }
+                        repeat(localCols - rowPairs.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
-                    }
+                }
+            } else {
+                itemsIndexed(orderedDisplayedTracks, key = { idx, track -> "local_${track.videoId}_$idx" }) { index, track ->
+                    LocalMediaItemCard(
+                        index = index,
+                        track = track,
+                        orderedDisplayedTracks = orderedDisplayedTracks,
+                        likedTrackIds = likedTrackIds,
+                        isGridCell = false,
+                        onPlayLocalTrack = onPlayLocalTrack,
+                        onPlayLocalQueue = onPlayLocalQueue,
+                        onPlayNextLocalTrack = onPlayNextLocalTrack,
+                        onAddLocalTrackToQueue = onAddLocalTrackToQueue,
+                        onToggleLikeLocalTrack = onToggleLikeLocalTrack,
+                        onRequestAddToPlaylist = { trackPendingPlaylistAdd = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -797,260 +492,368 @@ fun LocalMusicScreen(
     }
 }
 
-private suspend fun scanDeviceMediaFiles(context: Context): List<CandidateStream> =
-    withContext(Dispatchers.IO) {
-        val list = mutableListOf<CandidateStream>()
-        val seenUrisOrPaths = HashSet<String>()
-        val seenTitleKeys = HashSet<String>()
+@Composable
+private fun LocalMediaItemCard(
+    index: Int,
+    track: CandidateStream,
+    orderedDisplayedTracks: List<CandidateStream>,
+    likedTrackIds: Set<String>,
+    isGridCell: Boolean,
+    onPlayLocalTrack: (CandidateStream) -> Unit,
+    onPlayLocalQueue: ((List<CandidateStream>, Int) -> Unit)?,
+    onPlayNextLocalTrack: (CandidateStream) -> Unit,
+    onAddLocalTrackToQueue: (CandidateStream) -> Unit,
+    onToggleLikeLocalTrack: (CandidateStream) -> Unit,
+    onRequestAddToPlaylist: (CandidateStream) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val isVideoItem = track.videoType == "MUSIC_VIDEO_TYPE_OMV" ||
+        track.videoId.lowercase().endsWith(".mp4") ||
+        track.videoId.lowercase().contains("/video/")
+    val mappedId = if (isVideoItem) "vidfile_${track.videoId.hashCode()}" else "local_${track.videoId.hashCode()}"
+    val isLiked = mappedId in likedTrackIds
+    val durFormatted = formatLocalDuration(track.durationSeconds)
+    var showLocalMenu by remember { mutableStateOf(false) }
+    val folderSuffix = track.albumName?.takeIf {
+        it.isNotBlank() && !it.equals("MP4 Video", true)
+    }?.let { " • $it" }.orEmpty()
 
-        fun addCandidateIfUnique(candidate: CandidateStream, filePathHint: String = "") {
-            val uriKey = candidate.videoId.lowercase().trim()
-            val pathKey = filePathHint.lowercase().trim()
-            if (uriKey.isNotBlank() && !seenUrisOrPaths.add(uriKey)) return
-            if (pathKey.isNotBlank() && !seenUrisOrPaths.add(pathKey)) return
-            val normTitle = candidate.title.lowercase().trim()
-            if (normTitle.isNotBlank()) {
-                seenTitleKeys.add(normTitle)
-            }
-            list.add(candidate)
-        }
+    val itemShape = if (isVideoItem) RoundedCornerShape(0.dp) else RoundedCornerShape(14.dp)
+    val shareThisTrack = {
+        val domainTrack = Track(
+            id = track.videoId,
+            title = track.title,
+            artist = track.artist,
+            album = track.albumName.orEmpty(),
+            durationMs = track.durationSeconds * 1000L,
+            artUrl = track.thumbnailUrl,
+            localPath = track.videoId,
+            genre = if (isVideoItem) "Local Video" else "Local Audio",
+            codec = if (isVideoItem) "MP4" else "Local"
+        )
+        com.seitharol.util.ShareMediaHelper.shareTrack(context, domainTrack)
+    }
 
-        // 1. Query MediaStore.Audio.Media
-        runCatching {
-            val projection = arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.ALBUM_ID,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.DISPLAY_NAME,
-                MediaStore.Audio.Media.MIME_TYPE,
-                MediaStore.Audio.Media.DATA
-            )
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
-                val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
-                val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
-                val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
-                val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
-                val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
-                val nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
-                val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-
-                while (cursor.moveToNext()) {
-                    if (idCol < 0) continue
-                    val id = cursor.getLong(idCol)
-                    val durMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
-                    if (durMs in 1L..2999L) continue
-
-                    val displayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
-                    val filePath = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
-                    val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol).orEmpty().lowercase() else ""
-                    val rawTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else ""
-                    val title = rawTitle
-                        .ifBlank { displayName.substringBeforeLast('.') }
-                        .ifBlank { filePath.substringAfterLast('/').substringBeforeLast('.') }
-                        .ifBlank { "Track $id" }
-
-                    val lowerName = displayName.ifBlank { filePath }.lowercase()
-                    val isMp4OrVideo = mimeType.startsWith("video/") ||
-                        lowerName.endsWith(".mp4") ||
-                        lowerName.endsWith(".mkv") ||
-                        lowerName.endsWith(".webm") ||
-                        lowerName.endsWith(".mov") ||
-                        lowerName.endsWith(".m4v")
-
-                    val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
-                    val rawArtist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty() else ""
-                    val artist = rawArtist
-                        .replace("<unknown>", "", ignoreCase = true)
-                        .trim()
-                        .ifBlank { if (isMp4OrVideo) "Local Video" else "Unknown Artist" }
-                    val rawAlbum = if (albumCol >= 0) cursor.getString(albumCol).orEmpty() else ""
-                    val cleanAlbum = when {
-                        isMp4OrVideo && (rawAlbum.equals("Download", true) || rawAlbum.equals("Downloads", true) || filePath.contains("/Download", true)) ->
-                            "Download • MP4 Video"
-                        isMp4OrVideo -> "MP4 Video"
-                        rawAlbum.equals("Download", true) || rawAlbum.equals("Downloads", true) || filePath.contains("/Download", true) ->
-                            "Download Folder"
-                        else -> rawAlbum
-                    }
-                    val albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol) else -1L
-                    val albumArtUri = when {
-                        isMp4OrVideo -> filePath.ifBlank { contentUri }
-                        albumId > 0L -> "content://media/external/audio/albumart/$albumId"
-                        else -> ""
-                    }
-                    val durationSec = if (durMs > 0L) (durMs / 1000L).toInt().coerceAtLeast(1) else 210
-
-                    addCandidateIfUnique(
-                        CandidateStream(
-                            videoId = contentUri,
-                            title = title,
-                            artist = artist,
-                            channelName = if (isMp4OrVideo) "Device Video Storage" else "Device Storage",
-                            albumName = cleanAlbum,
-                            durationSeconds = durationSec,
-                            videoType = if (isMp4OrVideo) "MUSIC_VIDEO_TYPE_OMV" else "LOCAL_AUDIO",
-                            thumbnailUrl = albumArtUri,
-                            isVerifiedArtist = false
-                        ),
-                        filePathHint = filePath
-                    )
+    Surface(
+        shape = itemShape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .then(if (!isVideoItem && !isGridCell) Modifier.padding(horizontal = 16.dp) else Modifier)
+            .clip(itemShape)
+            .clickable {
+                if (onPlayLocalQueue != null) {
+                    onPlayLocalQueue(orderedDisplayedTracks, index)
+                } else {
+                    onPlayLocalTrack(track)
                 }
             }
-        }
-
-        // 2. Query MediaStore.Video.Media
-        runCatching {
-            val videoProjection = arrayOf(
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.TITLE,
-                MediaStore.Video.Media.ARTIST,
-                MediaStore.Video.Media.DURATION,
-                MediaStore.Video.Media.DISPLAY_NAME,
-                MediaStore.Video.Media.DATA
-            )
-            context.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                videoProjection,
-                null,
-                null,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndex(MediaStore.Video.Media._ID)
-                val titleCol = cursor.getColumnIndex(MediaStore.Video.Media.TITLE)
-                val artistCol = cursor.getColumnIndex(MediaStore.Video.Media.ARTIST)
-                val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
-                val nameCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
-                val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
-
-                while (cursor.moveToNext()) {
-                    if (idCol < 0) continue
-                    val id = cursor.getLong(idCol)
-                    val durMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
-                    if (durMs in 1L..2999L) continue
-
-                    val contentUri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id).toString()
-                    val displayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
-                    val filePath = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
-                    val rawTitle = (if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else "")
-                        .ifBlank { displayName.substringBeforeLast('.') }
-                        .ifBlank { filePath.substringAfterLast('/').substringBeforeLast('.') }
-                        .ifBlank { "Local MP4 Video" }
-                    val rawArtist = (if (artistCol >= 0) cursor.getString(artistCol).orEmpty() else "")
-                        .replace("<unknown>", "", ignoreCase = true)
-                        .trim()
-                        .ifBlank { "Local Video" }
-                    val durationSec = if (durMs > 0L) (durMs / 1000L).toInt().coerceAtLeast(1) else 210
-                    val isDownloadFolder = filePath.contains("/Download", ignoreCase = true)
-
-                    addCandidateIfUnique(
-                        CandidateStream(
-                            videoId = contentUri,
-                            title = rawTitle,
-                            artist = rawArtist,
-                            channelName = if (isDownloadFolder) "Download Folder" else "Device Video Storage",
-                            albumName = if (isDownloadFolder) "Download • MP4 Video" else "MP4 Video",
-                            durationSeconds = durationSec,
-                            videoType = "MUSIC_VIDEO_TYPE_OMV",
-                            thumbnailUrl = contentUri,
-                            isVerifiedArtist = false
-                        ),
-                        filePathHint = filePath
+    ) {
+        if (isVideoItem) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(0.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    UniversalMediaThumbnail(
+                        artUrl = track.thumbnailUrl,
+                        localPath = track.videoId,
+                        isVideo = true,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
-                }
-            }
-        }
-
-        // 3. Direct File System Fallback Scan across Music, Download, Movies, Podcasts & root storage folders
-        runCatching {
-            val rootDirs = listOfNotNull(
-                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC),
-                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
-                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MOVIES),
-                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PODCASTS),
-                runCatching { android.os.Environment.getExternalStorageDirectory() }.getOrNull()
-            ).distinctBy { it.absolutePath }
-
-            val audioExts = setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "amr", "wma")
-            val videoExts = setOf("mp4", "mkv", "webm", "mov", "m4v")
-
-            fun scanDirectoryBounded(dir: java.io.File, depth: Int) {
-                if (depth > 2 || !dir.exists() || !dir.isDirectory) return
-                val dirNameLower = dir.name.lowercase()
-                if (dirNameLower.startsWith(".") || dirNameLower == "android") return
-                val isDownloadDir = dir.absolutePath.contains("Download", ignoreCase = true)
-
-                val children = dir.listFiles() ?: return
-                for (file in children) {
-                    if (file.isDirectory) {
-                        if (depth < 2) scanDirectoryBounded(file, depth + 1)
-                        continue
-                    }
-                    if (!file.isFile || file.length() <= 8_192L || file.name.startsWith(".")) continue
-                    val ext = file.extension.lowercase()
-                    val isVid = ext in videoExts
-                    val isAud = ext in audioExts
-                    if (!isVid && !isAud) continue
-
-                    val cleanTitle = file.nameWithoutExtension.trim().ifBlank { file.name }
-                    if (seenTitleKeys.contains(cleanTitle.lowercase())) continue
-                    val fileUri = android.net.Uri.fromFile(file).toString()
-
-                    var parsedDurSec = 210
-                    var parsedArtist = if (isVid) "Local Video" else "Unknown Artist"
-                    if (isVid) {
-                        runCatching {
-                            val retriever = MediaMetadataRetriever()
-                            try {
-                                retriever.setDataSource(file.absolutePath)
-                                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                                if (durMs > 0L) parsedDurSec = (durMs / 1000L).toInt().coerceAtLeast(1)
-                                val metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim().orEmpty()
-                                if (metaArtist.isNotBlank() && !metaArtist.equals("<unknown>", true)) {
-                                    parsedArtist = metaArtist
-                                }
-                            } finally {
-                                runCatching { retriever.release() }
-                            }
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.52f),
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
                     }
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = Color.Black.copy(alpha = 0.80f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = durFormatted,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${track.artist}$folderSuffix • $durFormatted",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box {
+                            IconButton(
+                                onClick = { showLocalMenu = true },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "More Options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            LocalTrackDropdownMenu(
+                                expanded = showLocalMenu,
+                                onDismiss = { showLocalMenu = false },
+                                track = track,
+                                durFormatted = durFormatted,
+                                isLiked = isLiked,
+                                showHeader = false,
+                                onPlayNow = {
+                                    if (onPlayLocalQueue != null) onPlayLocalQueue(orderedDisplayedTracks, index)
+                                    else onPlayLocalTrack(track)
+                                },
+                                onPlayNext = { onPlayNextLocalTrack(track) },
+                                onAddToQueue = { onAddLocalTrackToQueue(track) },
+                                onToggleLike = { onToggleLikeLocalTrack(track) },
+                                onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                onShare = shareThisTrack
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    UniversalMediaThumbnail(
+                        artUrl = track.thumbnailUrl,
+                        localPath = track.videoId,
+                        isVideo = false,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
-                    addCandidateIfUnique(
-                        CandidateStream(
-                            videoId = fileUri,
-                            title = cleanTitle,
-                            artist = parsedArtist,
-                            channelName = if (isDownloadDir) "Download Folder" else dir.name,
-                            albumName = when {
-                                isVid && isDownloadDir -> "Download • MP4 Video"
-                                isVid -> "MP4 Video"
-                                isDownloadDir -> "Download Folder"
-                                else -> "Local Audio"
-                            },
-                            durationSeconds = parsedDurSec,
-                            videoType = if (isVid) "MUSIC_VIDEO_TYPE_OMV" else "LOCAL_AUDIO",
-                            thumbnailUrl = if (isVid) fileUri else "",
-                            isVerifiedArtist = false
-                        ),
-                        filePathHint = file.absolutePath
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${track.artist}$folderSuffix • $durFormatted",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Surface(
+                    onClick = { onToggleLikeLocalTrack(track) },
+                    shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 0.dp, bottomEnd = 0.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = if (isLiked) "Unlike" else "Like",
+                            tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                )
+
+                Box {
+                    Surface(
+                        onClick = { showLocalMenu = true },
+                        shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 10.dp, bottomEnd = 10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More Options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    LocalTrackDropdownMenu(
+                        expanded = showLocalMenu,
+                        onDismiss = { showLocalMenu = false },
+                        track = track,
+                        durFormatted = durFormatted,
+                        isLiked = isLiked,
+                        showHeader = true,
+                        onPlayNow = {
+                            if (onPlayLocalQueue != null) onPlayLocalQueue(orderedDisplayedTracks, index)
+                            else onPlayLocalTrack(track)
+                        },
+                        onPlayNext = { onPlayNextLocalTrack(track) },
+                        onAddToQueue = { onAddLocalTrackToQueue(track) },
+                        onToggleLike = { onToggleLikeLocalTrack(track) },
+                        onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                        onShare = shareThisTrack
                     )
                 }
             }
-
-            for (rootDir in rootDirs) {
-                scanDirectoryBounded(rootDir, 0)
-            }
         }
-
-        list
     }
+}
+
+@Composable
+private fun LocalTrackDropdownMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    track: CandidateStream,
+    durFormatted: String,
+    isLiked: Boolean,
+    showHeader: Boolean,
+    onPlayNow: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onToggleLike: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onShare: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .widthIn(min = 240.dp, max = 295.dp)
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
+        if (showHeader) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = track.title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontFamily = SyneFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${track.artist} • $durFormatted",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        }
+        DropdownMenuItem(
+            text = { Text("Play Now", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary) },
+            onClick = { onDismiss(); onPlayNow() }
+        )
+        DropdownMenuItem(
+            text = { Text("Play Next", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = { Icon(Icons.Default.PlaylistPlay, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            onClick = { onDismiss(); onPlayNext() }
+        )
+        DropdownMenuItem(
+            text = { Text("Add to Queue", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = { Icon(Icons.Default.QueueMusic, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            onClick = { onDismiss(); onAddToQueue() }
+        )
+        DropdownMenuItem(
+            text = { Text(if (isLiked) "Remove from Favorites" else "Save to Favorites", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = {
+                Icon(
+                    if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                    null,
+                    tint = if (isLiked) SeitharolRedHeart else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            onClick = { onDismiss(); onToggleLike() }
+        )
+        DropdownMenuItem(
+            text = { Text("Add to Playlist", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            onClick = { onDismiss(); onAddToPlaylist() }
+        )
+        DropdownMenuItem(
+            text = { Text("Share File", color = MaterialTheme.colorScheme.onSurface) },
+            leadingIcon = { Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            onClick = { onDismiss(); onShare() }
+        )
+    }
+}
+

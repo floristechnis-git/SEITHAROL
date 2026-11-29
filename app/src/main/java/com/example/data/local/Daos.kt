@@ -54,6 +54,19 @@ interface TrackDao {
     @Query("UPDATE tracks SET isDownloaded = :isDownloaded, localPath = :localPath WHERE id = :id")
     suspend fun setDownloaded(id: String, isDownloaded: Boolean, localPath: String?)
 
+    @Query("UPDATE tracks SET lyrics = :lyrics WHERE id = :id")
+    suspend fun updateTrackLyrics(id: String, lyrics: String)
+
+    @Query("UPDATE tracks SET title = :title, artist = :artist, album = :album, artUrl = :artUrl, lyrics = :lyrics WHERE id = :id")
+    suspend fun updateTrackInfoAndLyrics(
+        id: String,
+        title: String,
+        artist: String,
+        album: String,
+        artUrl: String,
+        lyrics: String
+    )
+
     @Query("SELECT COUNT(*) FROM tracks")
     suspend fun getCount(): Int
 }

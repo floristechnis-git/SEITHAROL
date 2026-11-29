@@ -26,7 +26,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.example.data.model.Track
@@ -58,6 +60,7 @@ sealed interface SubScreen {
     data object LikedSongs : SubScreen
     data class InfoDetail(val pageType: InfoPageType) : SubScreen
     data object SoundSettings : SubScreen
+    data object WidgetsGallery : SubScreen
     data object Discover : SubScreen
     data object LocalMusic : SubScreen
     data class MovieDetail(val track: com.example.data.model.Track) : SubScreen
@@ -146,6 +149,8 @@ fun CascadeApp(
     viewModel: CascadeViewModel,
     openNotificationsRequest: Boolean = false,
     onNotificationsOpened: () -> Unit = {},
+    widgetNavRequest: String? = null,
+    onWidgetNavHandled: () -> Unit = {},
     isInPiPMode: Boolean = false
 ) {
     val playerState by viewModel.playerState.collectAsState()
@@ -254,6 +259,48 @@ fun CascadeApp(
         }
     }
 
+    LaunchedEffect(widgetNavRequest) {
+        val nav = widgetNavRequest ?: return@LaunchedEffect
+        dismissGlobalKeyboard()
+        when (nav) {
+            com.seitharol.widgets.SeitharolWidgetUpdater.NAV_SEARCH -> {
+                currentSubScreen = SubScreen.None
+                currentDestination = AppDestination.SEARCH
+            }
+            com.seitharol.widgets.SeitharolWidgetUpdater.NAV_LIBRARY -> {
+                currentSubScreen = SubScreen.None
+                currentDestination = AppDestination.LIBRARY
+            }
+            com.seitharol.widgets.SeitharolWidgetUpdater.NAV_VIDEOS -> {
+                currentSubScreen = SubScreen.None
+                currentDestination = AppDestination.SEARCH
+                viewModel.selectProviderFilter(ProviderFilter.YOUTUBE)
+            }
+            com.seitharol.widgets.SeitharolWidgetUpdater.NAV_HISTORY -> {
+                currentSubScreen = SubScreen.History
+            }
+            com.seitharol.widgets.SeitharolWidgetUpdater.NAV_LIKED -> {
+                currentSubScreen = SubScreen.LikedSongs
+            }
+            com.seitharol.widgets.SeitharolWidgetUpdater.NAV_PLAYER -> {
+                if (playerState.currentTrack != null) {
+                    currentSubScreen = SubScreen.None
+                    expandFullPlayer()
+                }
+            }
+            "DAILY_RECOMMENDATION" -> {
+                val dailyPool = viewModel.personalizedTracks.value.ifEmpty { viewModel.trendingHits.value }
+                if (dailyPool.isNotEmpty()) {
+                    viewModel.playQueue(dailyPool.shuffled(), 0, isPlaylist = false)
+                    expandFullPlayer()
+                } else {
+                    currentSubScreen = SubScreen.Discover
+                }
+            }
+        }
+        onWidgetNavHandled()
+    }
+
     LaunchedEffect(Unit) {
         viewModel.skipNotice.collectLatest { msg ->
             val professionalMsg = com.example.util.ErrorFormatter.sanitizeNotice(msg, context)
@@ -332,21 +379,53 @@ fun CascadeApp(
             .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Tablet Display Fix:
-        // Instead of a broken 3-column tablet split layout, render a fixed mobile-display-like container
-        // (max width 480.dp centered on large tablet screens, full width on mobile phones) so every screen,
-        // card, player, and modal has an identical, unbreakable layout on both phones and tablets!
-        val isLargeTabletViewport = maxWidth > 520.dp && !isFullscreenVideo
-        val mobileContainerModifier = if (isLargeTabletViewport) {
-            Modifier
-                .widthIn(max = 480.dp)
-                .fillMaxWidth()
-                .fillMaxHeight()
-        } else {
-            Modifier.fillMaxSize()
-        }
+        val isTabletViewport = maxWidth >= 600.dp && !isFullscreenVideo && !isInPiPMode
 
-        Box(modifier = mobileContainerModifier.background(MaterialTheme.colorScheme.background)) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            if (isTabletViewport && currentSubScreen !is SubScreen.Discover) {
+                TabletNavigationRail(
+                    currentDestination = currentDestination,
+                    currentSubScreen = currentSubScreen,
+                    onSelectDestination = { dest ->
+                        dismissGlobalKeyboard()
+                        if (isPlayerExpanded) minimizeToMiniPlayer()
+                        if (dest == AppDestination.SEARCH) {
+                            previousSubScreen = currentSubScreen
+                        }
+                        currentSubScreen = SubScreen.None
+                        if (currentDestination != dest) {
+                            previousDestination = currentDestination
+                            currentDestination = dest
+                        }
+                    },
+                    onSelectDownloads = {
+                        dismissGlobalKeyboard()
+                        if (isPlayerExpanded) minimizeToMiniPlayer()
+                        currentSubScreen = SubScreen.Downloads
+                    },
+                    onSelectLocalMedia = {
+                        dismissGlobalKeyboard()
+                        if (isPlayerExpanded) minimizeToMiniPlayer()
+                        currentSubScreen = SubScreen.LocalMusic
+                    },
+                    onSelectWidgets = {
+                        dismissGlobalKeyboard()
+                        if (isPlayerExpanded) minimizeToMiniPlayer()
+                        currentSubScreen = SubScreen.WidgetsGallery
+                    }
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
             when (val sub = currentSubScreen) {
                 is SubScreen.Artist -> {
                     BackHandler { currentSubScreen = SubScreen.None }
@@ -417,29 +496,8 @@ fun CascadeApp(
                 is SubScreen.LocalMusic -> {
                     BackHandler { currentSubScreen = SubScreen.None }
                     val downloadedTracks by viewModel.downloadedTracks.collectAsState()
-                    fun candidateToDomainTrack(candidate: com.seitharol.data.resolver.CandidateStream): Track {
-                        val isVideo = candidate.videoType == "MUSIC_VIDEO_TYPE_OMV" ||
-                            candidate.videoId.lowercase().endsWith(".mp4") ||
-                            candidate.videoId.lowercase().contains("/video/")
-                        val cleanAlbum = candidate.albumName?.takeUnless {
-                            it.equals("YouTube Video", ignoreCase = true) || it.equals("Local Storage", ignoreCase = true)
-                        }.orEmpty()
-                        val id = if (isVideo) "vidfile_${candidate.videoId.hashCode()}" else "local_${candidate.videoId.hashCode()}"
-                        return Track(
-                            id = id,
-                            title = candidate.title,
-                            artist = candidate.artist,
-                            album = if (isVideo) "MP4 Video" else cleanAlbum,
-                            durationMs = candidate.durationSeconds * 1000L,
-                            artUrl = candidate.thumbnailUrl,
-                            genre = if (isVideo) "Local Video" else "Local Audio",
-                            isDownloaded = true,
-                            isLiked = id in likedTrackIds,
-                            localPath = candidate.videoId,
-                            itag = if (isVideo) 18 else 251,
-                            codec = if (isVideo) "MP4" else "Opus"
-                        )
-                    }
+                    fun candidateToDomainTrack(candidate: com.seitharol.data.resolver.CandidateStream): Track =
+                        com.seitharol.data.local.LocalMediaScanner.candidateToTrack(candidate, likedTrackIds)
                     com.seitharol.ui.local.LocalMusicScreen(
                         appDownloadedTracks = downloadedTracks.map {
                             com.seitharol.domain.model.NormalizedTrack(
@@ -511,6 +569,13 @@ fun CascadeApp(
                             viewModel.playQueue(queue, startIndex, isPlaylist = true)
                             expandFullPlayer()
                         }
+                    )
+                }
+                is SubScreen.WidgetsGallery -> {
+                    BackHandler { currentSubScreen = SubScreen.None }
+                    com.seitharol.ui.widgets.WidgetsGalleryScreen(
+                        playerState = playerState,
+                        onBack = { currentSubScreen = SubScreen.None }
                     )
                 }
                 is SubScreen.NotFound -> {
@@ -589,6 +654,10 @@ fun CascadeApp(
                                     dismissGlobalKeyboard()
                                     currentSubScreen = SubScreen.Discover
                                 },
+                                onOpenDownloads = {
+                                    dismissGlobalKeyboard()
+                                    currentSubScreen = SubScreen.Downloads
+                                },
                                 onOpenMovieDetail = { movieTrack ->
                                     dismissGlobalKeyboard()
                                     currentSubScreen = SubScreen.MovieDetail(movieTrack)
@@ -619,6 +688,7 @@ fun CascadeApp(
                             ProfileScreen(
                                 viewModel = viewModel,
                                 onNavigateToSoundSettings = { currentSubScreen = SubScreen.SoundSettings },
+                                onOpenWidgets = { currentSubScreen = SubScreen.WidgetsGallery },
                                 onOpenNotifications = { showNotifications = true },
                                 onOpenSleepTimer = { showSleepTimer = true },
                                 onOpenInfoPage = { currentSubScreen = SubScreen.InfoDetail(it) }
@@ -652,7 +722,16 @@ fun CascadeApp(
                     if (miniAlpha > 0.01f || !isPlayerExpanded) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .then(
+                                    if (isTabletViewport) {
+                                        Modifier
+                                            .widthIn(max = 580.dp)
+                                            .fillMaxWidth()
+                                            .padding(bottom = 12.dp)
+                                    } else {
+                                        Modifier.fillMaxWidth()
+                                    }
+                                )
                                 .graphicsLayer {
                                     alpha = if (!isPlayerExpanded) 1f else miniAlpha
                                     scaleX = if (!isPlayerExpanded) 1f else miniScale
@@ -668,13 +747,15 @@ fun CascadeApp(
                                 onTogglePlay = { viewModel.togglePlayPause() },
                                 onPrevious = { viewModel.previous() },
                                 onNext = { viewModel.next() },
-                                onDismissPlayback = { viewModel.stopPlayback() }
+                                onDismissPlayback = { viewModel.stopPlayback() },
+                                isFullPlayerOpen = isPlayerExpanded || isFullscreenVideo,
+                                onAttachVideoSurface = { tv -> viewModel.attachVideoTextureView(tv) }
                             )
                         }
                     }
                 }
 
-                if (currentSubScreen is SubScreen.None) {
+                if (!isTabletViewport && currentSubScreen is SubScreen.None) {
                     // Floating Navigation Bar Div: SVG icons are strictly #FFFFFF (Color(0xFFFFFFFF)) instead of red!
                     val isDarkTheme = LocalIsDarkTheme.current
                     val navBarContainerColor = if (isDarkTheme) Color(0xFF1E2022) else Color(0xFF1B1C1E)
@@ -736,6 +817,8 @@ fun CascadeApp(
                     }
                 }
             }
+            }
+        }
 
             // Full Player Sheet: Directly morphs down to the MiniPlayer dock position without hiding off-screen first
             if (isPlayerExpanded || playerMorphProgress.value > 0.01f) {
@@ -743,7 +826,7 @@ fun CascadeApp(
                 val configuration = LocalConfiguration.current
                 val containerHeightPx = with(density) { configuration.screenHeightDp.dp.toPx().coerceAtLeast(1f) }
                 val miniDockBottomOffsetPx = with(density) {
-                    (if (currentSubScreen is SubScreen.None) 144.dp else 72.dp).toPx()
+                    (if (!isTabletViewport && currentSubScreen is SubScreen.None) 144.dp else 72.dp).toPx()
                 }
                 val targetMorphTranslateY = (containerHeightPx - miniDockBottomOffsetPx).coerceAtLeast(1f)
                 val currentTranslateY = targetMorphTranslateY * (1f - effectiveExpandProgress)
@@ -779,16 +862,17 @@ fun CascadeApp(
                         },
                         onOpenSleepTimer = { showSleepTimer = true },
                         onShareTrack = { title ->
-                            runCatching {
-                                val shareMsg = playerState.currentTrack?.let {
-                                    SeitharolDeepLinkHelper.buildTrackShareMessage(it)
-                                } ?: "Listen to $title on Seitharol!"
-                                val sendIntent = Intent().apply {
-                                    action = Intent.ACTION_SEND
-                                    putExtra(Intent.EXTRA_TEXT, shareMsg)
-                                    type = "text/plain"
+                            val target = playerState.currentTrack
+                            if (target != null) {
+                                com.seitharol.util.ShareMediaHelper.shareTrack(context, target)
+                            } else {
+                                runCatching {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        putExtra(Intent.EXTRA_TEXT, "Listen to $title on Seitharol!")
+                                        type = "text/plain"
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share"))
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share Track"))
                             }
                         },
                         onAddToPlaylist = { trackToAddToPlaylist = it },
@@ -809,7 +893,11 @@ fun CascadeApp(
                     .padding(
                         start = 16.dp,
                         end = 16.dp,
-                        bottom = if (playerState.currentTrack != null && !isPlayerExpanded) 152.dp else 92.dp
+                        bottom = if (playerState.currentTrack != null && !isPlayerExpanded) {
+                            if (isTabletViewport) 98.dp else 152.dp
+                        } else {
+                            if (isTabletViewport) 24.dp else 92.dp
+                        }
                     )
                     .zIndex(100f),
                 snackbar = { data ->
@@ -823,13 +911,16 @@ fun CascadeApp(
                     )
                 }
             )
-        }
 
         if (showSleepTimer) {
             SleepTimerModal(
                 currentMinutesLeft = playerState.sleepTimerMinutesLeft,
                 onSetTimer = { viewModel.setSleepTimer(it) },
-                onDismiss = { showSleepTimer = false }
+                onDismiss = { showSleepTimer = false },
+                remainingMs = playerState.sleepTimerRemainingMs,
+                isPaused = playerState.sleepTimerPaused,
+                onTogglePause = { viewModel.toggleSleepTimerPause() },
+                onCancel = { viewModel.cancelSleepTimer() }
             )
         }
 
@@ -932,5 +1023,157 @@ fun CascadeApp(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun TabletNavigationRail(
+    currentDestination: AppDestination,
+    currentSubScreen: SubScreen,
+    onSelectDestination: (AppDestination) -> Unit,
+    onSelectDownloads: () -> Unit,
+    onSelectLocalMedia: () -> Unit,
+    onSelectWidgets: () -> Unit
+) {
+    val isDarkTheme = LocalIsDarkTheme.current
+    val railColor = if (isDarkTheme) Color(0xFF141517) else MaterialTheme.colorScheme.surface
+    Row(modifier = Modifier.fillMaxHeight()) {
+        NavigationRail(
+            modifier = Modifier
+                .width(86.dp)
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .testTag("tablet_navigation_rail"),
+            containerColor = railColor,
+            header = {
+                Surface(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 10.dp)
+                        .size(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        HomeNavSvgIcon(
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        ) {
+            AppDestination.values().forEach { dest ->
+                val isSelected = currentSubScreen is SubScreen.None && currentDestination == dest
+                NavigationRailItem(
+                    selected = isSelected,
+                    onClick = { onSelectDestination(dest) },
+                    icon = {
+                        if (dest == AppDestination.HOME) {
+                            HomeNavSvgIcon(
+                                tint = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = dest.icon,
+                                contentDescription = dest.label,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    },
+                    label = {
+                        Text(
+                            text = dest.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    },
+                    colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = Color.White,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            )
+
+            NavigationRailItem(
+                selected = currentSubScreen is SubScreen.Downloads,
+                onClick = onSelectDownloads,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.DownloadDone,
+                        contentDescription = "Offline",
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                label = { Text("Offline", fontSize = 11.sp, maxLines = 1) },
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = Color.White,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            )
+
+            NavigationRailItem(
+                selected = currentSubScreen is SubScreen.LocalMusic,
+                onClick = onSelectLocalMedia,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = "Device",
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                label = { Text("Device", fontSize = 11.sp, maxLines = 1) },
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = Color.White,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            )
+
+            NavigationRailItem(
+                selected = currentSubScreen is SubScreen.WidgetsGallery,
+                onClick = onSelectWidgets,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Widgets,
+                        contentDescription = "Widgets",
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                label = { Text("Widgets", fontSize = 11.sp, maxLines = 1) },
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = Color.White,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        )
     }
 }

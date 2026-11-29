@@ -38,7 +38,7 @@ enum class ProviderFilter(val label: String) {
     JIOSAAVN("JioSaavn"),
     YOUTUBE("YouTube"),
     MOVIES("Movies"),
-    LOCAL("Downloaded")
+    LOCAL("Offline & Local")
 }
 
 enum class SearchFilter(val label: String) {
@@ -68,6 +68,23 @@ class CascadeViewModel(
         .map { tracks -> tracks.map { it.id }.toSet() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
+    private val _scannedLocalCandidates = MutableStateFlow<List<com.seitharol.data.resolver.CandidateStream>>(emptyList())
+    val localDeviceTracks: StateFlow<List<Track>> = combine(
+        _scannedLocalCandidates,
+        likedTrackIds
+    ) { candidates, likedIds ->
+        candidates.map { com.seitharol.data.local.LocalMediaScanner.candidateToTrack(it, likedIds) }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun refreshLocalDeviceMedia() {
+        viewModelScope.launch(vmExceptionHandler) {
+            runCatching {
+                _scannedLocalCandidates.value = com.seitharol.data.local.LocalMediaScanner
+                    .scanDeviceMediaCandidates(com.example.CascadeApplication.instance)
+            }
+        }
+    }
+
     private fun isLocalUriOrFileReadable(path: String?): Boolean {
         if (path.isNullOrBlank()) return false
         return if (path.startsWith("content://")) {
@@ -92,7 +109,8 @@ class CascadeViewModel(
         val dlService = com.seitharol.data.download.DownloadPreferencesAndService.getInstance(com.example.CascadeApplication.instance)
         val trackMap = LinkedHashMap<String, Track>()
         dbTracks.forEach { track ->
-            val isFakeScannedId = track.artist == "Downloaded Music" &&
+            val isFakeScannedId = track.isLocalOnlyTrack ||
+                track.artist == "Downloaded Music" ||
                 (track.id.contains(" - ") || track.id.endsWith("_video", true) || track.id.endsWith("_data", true) || track.album == "Offline Storage")
             if (!isFakeScannedId && isLocalUriOrFileReadable(track.localPath)) {
                 val canonId = dlService.canonicalTrackId(track.id)
@@ -806,6 +824,7 @@ class CascadeViewModel(
         loadHomeScreenMusic()
         viewModelScope.launch(vmExceptionHandler) {
             downloadRepository.rescanLocalDownloads()
+            refreshLocalDeviceMedia()
             delay(800L)
             loadTrendingSearches()
         }
@@ -904,9 +923,15 @@ class CascadeViewModel(
         homeLoadJob?.cancel()
         homeLoadJob = viewModelScope.launch(vmExceptionHandler) {
             if (isOfflineMode.value || !com.example.util.ErrorFormatter.isOnline(com.example.CascadeApplication.instance)) {
-                val offlineTracks = downloadedTracks.value.filter { it.canSeedMusicPersonalization() }
+                val scannedLocal = localDeviceTracks.value.ifEmpty {
+                    runCatching {
+                        com.seitharol.data.local.LocalMediaScanner
+                            .scanDeviceMediaTracks(com.example.CascadeApplication.instance, likedTrackIds.value)
+                    }.getOrDefault(emptyList())
+                }
+                val offlineTracks = (downloadedTracks.value + scannedLocal).distinctBy { it.id }
                 if (offlineTracks.isNotEmpty()) {
-                    personalizedTracks.value = offlineTracks
+                    personalizedTracks.value = offlineTracks.filterNot { it.isVideoTrack }.ifEmpty { offlineTracks }
                     trendingHits.value = offlineTracks
                     freshReleases.value = offlineTracks
                 }
@@ -1247,14 +1272,21 @@ class CascadeViewModel(
         viewModelScope.launch(vmExceptionHandler) {
             val dlService = com.seitharol.data.download.DownloadPreferencesAndService.getInstance(com.example.CascadeApplication.instance)
             val canonId = dlService.canonicalTrackId(normalized.sourceId)
+            val isMp4Video = normalized.localPath?.endsWith(".mp4", ignoreCase = true) == true ||
+                normalized.album.equals("MP4 Video", ignoreCase = true) ||
+                normalized.album.equals("YouTube Video", ignoreCase = true) ||
+                normalized.sourceId.contains("_video_mp4", ignoreCase = true)
             val localTrack = Track(
                 id = canonId,
                 title = normalized.title,
                 artist = normalized.artists.firstOrNull() ?: "Unknown Artist",
-                album = normalized.album ?: "Single",
+                album = if (isMp4Video) "MP4 Video" else (normalized.album ?: "Single"),
                 durationMs = normalized.durationMs,
                 artUrl = normalized.artUrl,
                 audioUrl = normalized.localPath.orEmpty(),
+                genre = if (isMp4Video) "MP4 Video" else "Music",
+                itag = if (isMp4Video) 18 else 251,
+                codec = if (isMp4Video) "MP4" else "AAC",
                 localPath = normalized.localPath,
                 isDownloaded = true,
                 isLiked = normalized.isLiked
@@ -1270,6 +1302,7 @@ class CascadeViewModel(
             isRefreshingLibrary.value = true
             try {
                 downloadRepository.rescanLocalDownloads()
+                refreshLocalDeviceMedia()
                 loadHomeScreenMusic()
             } finally {
                 isRefreshingLibrary.value = false
@@ -1340,11 +1373,20 @@ class CascadeViewModel(
                 !it.contains("music.youtube.com/watch", ignoreCase = true) &&
                 !it.contains("youtu.be/", ignoreCase = true)
         }.orEmpty()
-        val cleanAlbum = track.album?.takeUnless {
-            it.equals("YouTube Video", ignoreCase = true) ||
-                it.equals("YouTube Videos", ignoreCase = true) ||
-                it.equals("Discover Downloads", ignoreCase = true)
-        }.orEmpty()
+        val isMp4Video = track.localPath?.endsWith(".mp4", ignoreCase = true) == true ||
+            track.album.equals("YouTube Video", ignoreCase = true) ||
+            track.album.equals("MP4 Video", ignoreCase = true) ||
+            resolvedHttpUrl.endsWith(".mp4", ignoreCase = true)
+        val cleanAlbum = if (isMp4Video) {
+            if (track.localPath?.endsWith(".mp4", true) == true) "MP4 Video" else "YouTube Video"
+        } else {
+            track.album?.takeUnless {
+                it.equals("YouTube Video", ignoreCase = true) ||
+                    it.equals("YouTube Videos", ignoreCase = true) ||
+                    it.equals("Discover Downloads", ignoreCase = true) ||
+                    it.equals("MP4 Video", ignoreCase = true)
+            }.orEmpty()
+        }
         val domainTrack = Track(
             id = cleanId,
             title = track.title,
@@ -1353,6 +1395,9 @@ class CascadeViewModel(
             durationMs = track.durationMs.takeIf { it > 0L } ?: 210_000L,
             artUrl = track.artUrl,
             audioUrl = resolvedHttpUrl,
+            genre = if (isMp4Video) "MP4 Video" else "Music",
+            itag = if (isMp4Video) 18 else 251,
+            codec = if (isMp4Video) "MP4" else "Opus",
             isLiked = track.isLiked,
             localPath = track.localPath,
             isDownloaded = !track.localPath.isNullOrBlank()
@@ -1491,23 +1536,32 @@ class CascadeViewModel(
         combine(searchQuery, searchFilter, selectedProviderFilter, isOfflineMode) { q, filter, provider, offline ->
             listOf(q, filter, provider, offline)
         },
-        combine(downloadedTracks, onlineSearchResults, likedTrackIds) { downloaded, onlineTracks, likedIds ->
-            Triple(downloaded, onlineTracks, likedIds)
+        combine(downloadedTracks, localDeviceTracks, onlineSearchResults, likedTrackIds) { downloaded, localMedia, onlineTracks, likedIds ->
+            listOf(downloaded, localMedia, onlineTracks, likedIds)
         }
-    ) { params, (downloaded, onlineTracks, likedIds) ->
+    ) { params, lists ->
         val query = params[0] as String
         val filter = params[1] as SearchFilter
         val provider = params[2] as ProviderFilter
         val offline = params[3] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val downloaded = lists[0] as List<Track>
+        @Suppress("UNCHECKED_CAST")
+        val localMedia = lists[1] as List<Track>
+        @Suppress("UNCHECKED_CAST")
+        val onlineTracks = lists[2] as List<Track>
+        @Suppress("UNCHECKED_CAST")
+        val likedIds = lists[3] as Set<String>
 
         val cleanQuery = query.trim()
         val dlMap = downloaded.associateBy { it.id }
         val deviceOffline = offline || !com.example.util.ErrorFormatter.isOnline(com.example.CascadeApplication.instance)
+        val combinedOfflineMedia = (downloaded + localMedia).distinctBy { it.id }
 
         val baseList: List<Track> = when {
             provider == ProviderFilter.LOCAL || deviceOffline -> {
-                if (cleanQuery.isBlank()) downloaded
-                else downloaded.filter {
+                if (cleanQuery.isBlank()) combinedOfflineMedia
+                else combinedOfflineMedia.filter {
                     it.title.contains(cleanQuery, ignoreCase = true) ||
                         it.artist.contains(cleanQuery, ignoreCase = true) ||
                         it.album.contains(cleanQuery, ignoreCase = true)
@@ -1518,30 +1572,30 @@ class CascadeViewModel(
                 if (cleanQuery.isBlank()) {
                     downloaded.filter { it.isVideoTrack }
                 } else {
-                    val matchingLocalVideos = downloaded.filter {
+                    val matchingDownloadedVideos = downloaded.filter {
                         it.isVideoTrack && (it.title.contains(cleanQuery, ignoreCase = true) || it.artist.contains(cleanQuery, ignoreCase = true))
                     }
                     val enrichedOnline = onlineTracks.map { enrichTrackStatus(it, likedIds, dlMap) }
-                    (matchingLocalVideos + enrichedOnline).distinctBy { it.id }
+                    (matchingDownloadedVideos + enrichedOnline).distinctBy { it.id }
                 }
             }
             else -> {
                 if (cleanQuery.isBlank()) emptyList()
                 else {
-                    val matchingLocalAudio = downloaded.filter {
+                    val matchingDownloadedAudio = downloaded.filter {
                         !it.isVideoTrack && (it.title.contains(cleanQuery, ignoreCase = true) || it.artist.contains(cleanQuery, ignoreCase = true))
                     }
                     val enrichedOnline = onlineTracks
-                        .filterNot { it.isVideoTrack }
+                        .filterNot { it.isVideoTrack || it.isLocalOnlyTrack }
                         .map { enrichTrackStatus(it, likedIds, dlMap) }
-                    (matchingLocalAudio + enrichedOnline).distinctBy { it.id }
+                    (matchingDownloadedAudio + enrichedOnline).distinctBy { it.id }
                 }
             }
         }
 
         when (filter) {
             SearchFilter.ALL -> baseList
-            SearchFilter.OFFLINE_ONLY -> baseList.filter { it.isDownloaded }
+            SearchFilter.OFFLINE_ONLY -> baseList.filter { it.isDownloaded || it.isLocalOnlyTrack }
             SearchFilter.LIKED -> baseList.filter { it.isLiked }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1930,6 +1984,7 @@ class CascadeViewModel(
             selectedProviderFilter.value = ProviderFilter.LOCAL
             viewModelScope.launch(vmExceptionHandler) {
                 downloadRepository.rescanLocalDownloads()
+                refreshLocalDeviceMedia()
                 loadHomeScreenMusic()
             }
         } else {
@@ -2357,7 +2412,26 @@ class CascadeViewModel(
     fun setBassBoost(percent: Float) = playerManager.setBassBoost(percent)
     fun setLoudnessGain(gainDb: Float) = playerManager.setLoudnessGain(gainDb)
     fun setSleepTimer(minutes: Int) = playerManager.setSleepTimer(minutes)
+    fun pauseSleepTimer() = playerManager.pauseSleepTimer()
+    fun resumeSleepTimer() = playerManager.resumeSleepTimer()
+    fun toggleSleepTimerPause() = playerManager.toggleSleepTimerPause()
+    fun cancelSleepTimer() = playerManager.cancelSleepTimer()
     fun adjustLyricOffset(deltaMs: Long) = playerManager.adjustLyricOffset(deltaMs)
+    fun updateTrackInfoAndLyrics(
+        track: Track,
+        newTitle: String,
+        newArtist: String,
+        newAlbum: String,
+        newArtUrl: String,
+        newLyricsText: String
+    ) = playerManager.updateTrackInfoAndLyrics(
+        targetTrack = track,
+        newTitle = newTitle,
+        newArtist = newArtist,
+        newAlbum = newAlbum,
+        newArtUrl = newArtUrl,
+        newLyricsText = newLyricsText
+    )
     val playerInstance: androidx.media3.exoplayer.ExoPlayer?
         get() = playerManager.playerInstance
 
@@ -2395,14 +2469,19 @@ class CascadeViewModel(
                 val track = downloadedTracks.value.firstOrNull { it.id == trackId }
                     ?: musicRepository.getTrackById(trackId)
                     ?: activeDownloads.value.firstOrNull { it.trackId == trackId }?.let { dl ->
+                        val isVid = dl.tier == DownloadTier.VIDEO_MP4 ||
+                            dl.localFilePath?.endsWith(".mp4", ignoreCase = true) == true
                         Track(
                             id = dl.trackId,
                             title = dl.title,
                             artist = dl.artist,
-                            album = dl.title,
+                            album = if (isVid) "MP4 Video" else dl.title,
                             durationMs = 0L,
                             artUrl = dl.artUrl,
                             audioUrl = dl.localFilePath ?: "",
+                            genre = if (isVid) "MP4 Video" else "Music",
+                            itag = if (isVid) 18 else 251,
+                            codec = if (isVid) "MP4" else "Opus",
                             localPath = dl.localFilePath,
                             isDownloaded = true
                         )

@@ -115,7 +115,7 @@ fun DownloadsScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "Persistent on-device Opus audio storage",
+                            text = "Persistent offline audio & MP4 video vault",
                             fontFamily = OutfitFontFamily,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp
@@ -267,17 +267,25 @@ fun DownloadsScreen(
                 }
 
                 items(standaloneDownloads) { track ->
+                    val isMp4Video = track.localPath?.endsWith(".mp4", ignoreCase = true) == true ||
+                        track.album.equals("MP4 Video", ignoreCase = true) ||
+                        track.album.equals("YouTube Video", ignoreCase = true) ||
+                        track.sourceId.contains("_video_mp4", ignoreCase = true)
                     StandaloneDownloadItemRow(
                         track = track,
+                        isVideo = isMp4Video,
                         onClick = {
                             viewModel.playTrack(
                                 com.example.data.model.Track(
                                     id = track.sourceId,
                                     title = track.title,
                                     artist = track.artists.joinToString(", "),
-                                    album = track.album ?: "Single",
+                                    album = if (isMp4Video) "MP4 Video" else (track.album ?: "Single"),
                                     durationMs = track.durationMs,
                                     artUrl = track.artUrl,
+                                    genre = if (isMp4Video) "MP4 Video" else "Music",
+                                    itag = if (isMp4Video) 18 else 251,
+                                    codec = if (isMp4Video) "MP4" else "M4A",
                                     isDownloaded = true,
                                     localPath = track.localPath
                                 )
@@ -468,15 +476,21 @@ fun DownloadItemRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isMp4Thumb = item.tier == com.example.data.model.DownloadTier.VIDEO_MP4 ||
+                    item.localFilePath?.endsWith(".mp4", ignoreCase = true) == true
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .then(
+                            if (isMp4Thumb) Modifier.width(72.dp).height(40.dp).clip(RoundedCornerShape(0.dp))
+                            else Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
+                        )
                         .background(Color(0xFFE0E0E0)),
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = item.artUrl,
+                    com.seitharol.ui.components.UniversalMediaThumbnail(
+                        artUrl = item.artUrl,
+                        localPath = item.localFilePath,
+                        isVideo = isMp4Thumb,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -651,6 +665,8 @@ fun DownloadItemRow(
 @Composable
 fun StandaloneDownloadItemRow(
     track: com.seitharol.domain.model.NormalizedTrack,
+    isVideo: Boolean = track.localPath?.endsWith(".mp4", ignoreCase = true) == true ||
+        track.album.equals("MP4 Video", ignoreCase = true),
     onClick: () -> Unit,
     onDelete: () -> Unit = {}
 ) {
@@ -658,7 +674,7 @@ fun StandaloneDownloadItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(if (isVideo) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp))
             .clickable(onClick = onClick),
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.40f)
     ) {
@@ -670,13 +686,17 @@ fun StandaloneDownloadItemRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (isVideo) Modifier.width(76.dp).height(43.dp).clip(RoundedCornerShape(0.dp))
+                        else Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
+                    )
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                AsyncImage(
-                    model = track.artUrl,
+                com.seitharol.ui.components.UniversalMediaThumbnail(
+                    artUrl = track.artUrl,
+                    localPath = track.localPath,
+                    isVideo = isVideo,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -692,7 +712,7 @@ fun StandaloneDownloadItemRow(
                     fontSize = 14.sp,
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = if (isVideo) 3 else 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
                 Text(
@@ -710,7 +730,7 @@ fun StandaloneDownloadItemRow(
                         shape = RoundedCornerShape(4.dp)
                     ) {
                         Text(
-                            text = "STANDALONE AUDIO",
+                            text = if (isVideo) "MP4 VIDEO" else "STANDALONE AUDIO",
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -719,7 +739,7 @@ fun StandaloneDownloadItemRow(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Public Storage • Offline",
+                        text = if (isVideo) "Offline Video • Saved" else "Public Storage • Offline",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )

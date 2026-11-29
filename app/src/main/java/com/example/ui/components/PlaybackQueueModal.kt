@@ -472,121 +472,114 @@ fun PlaybackQueueModal(
                         val currentIndexState by rememberUpdatedState(index)
                         val currentQueueSizeState by rememberUpdatedState(queue.size)
 
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .zIndex(if (isDragging) 10f else 0f)
-                                .graphicsLayer {
-                                    if (isDragging) {
-                                        scaleX = 1.02f
-                                        scaleY = 1.02f
-                                        translationY = dragOffsetY
-                                        shadowElevation = 20f
-                                    } else {
-                                        scaleX = 1.0f
-                                        scaleY = 1.0f
-                                        translationY = 0f
-                                        shadowElevation = 0f
-                                    }
-                                }
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { viewModel.playQueueIndex(index) }
-                                .testTag("queue_item_$index"),
-                            color = when {
-                                isDragging -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                isPlaying -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            },
-                            border = if (isDragging) {
-                                androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-                            } else null,
-                            shape = RoundedCornerShape(12.dp),
-                            shadowElevation = if (isDragging) 14.dp else 0.dp
+                        com.seitharol.ui.components.ClampedSwipeToRevealDeleteRow(
+                            onDelete = { viewModel.removeFromQueue(index) },
+                            actionLabel = "Remove",
+                            cornerRadius = if (track.isVideoTrack) 0.dp else 12.dp,
+                            enabled = !isDragging
                         ) {
-                            val isVideoQueueItem = track.isVideoTrack
-                            Row(
+                            Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .graphicsLayer {
+                                        if (isDragging) {
+                                            scaleX = 1.02f
+                                            scaleY = 1.02f
+                                            translationY = dragOffsetY
+                                            shadowElevation = 20f
+                                        } else {
+                                            scaleX = 1.0f
+                                            scaleY = 1.0f
+                                            translationY = 0f
+                                            shadowElevation = 0f
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(if (track.isVideoTrack) 0.dp else 12.dp))
+                                    .clickable { viewModel.playQueueIndex(index) }
+                                    .testTag("queue_item_$index"),
+                                color = when {
+                                    isDragging -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                    isPlaying -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                },
+                                border = if (isDragging) {
+                                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                                } else null,
+                                shape = RoundedCornerShape(if (track.isVideoTrack) 0.dp else 12.dp),
+                                shadowElevation = if (isDragging) 14.dp else 0.dp
                             ) {
-                                IconButton(
-                                    onClick = { viewModel.removeFromQueue(index) },
-                                    modifier = Modifier.size(32.dp)
+                                val isVideoQueueItem = track.isVideoTrack
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = "Remove from Queue",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
+                                    QueueItemThumbnail(track = track, expanded = false)
 
-                                Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(10.dp))
 
-                                QueueItemThumbnail(track = track, expanded = false)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = track.title,
+                                                color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                fontFamily = OutfitFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                lineHeight = 18.sp,
+                                                maxLines = if (isVideoQueueItem) 3 else 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                        }
 
-                                Spacer(modifier = Modifier.width(10.dp))
+                                        Spacer(modifier = Modifier.height(2.dp))
 
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = track.title,
-                                            color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            text = track.artist,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontFamily = OutfitFontFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp,
-                                            lineHeight = 18.sp,
-                                            maxLines = if (isVideoQueueItem) 2 else 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
 
-                                    Spacer(modifier = Modifier.height(2.dp))
-
-                                    Text(
-                                        text = track.artist,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontFamily = OutfitFontFamily,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                if (queue.size > 1) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(0.dp)
-                                    ) {
-                                        IconButton(
-                                            onClick = {
-                                                if (index > 0) viewModel.moveTrack(index, index - 1)
-                                            },
-                                            enabled = index > 0,
-                                            modifier = Modifier.size(28.dp)
+                                    if (queue.size > 1) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(0.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.KeyboardArrowUp,
-                                                contentDescription = "Move Up",
-                                                tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                if (index < queue.lastIndex) viewModel.moveTrack(index, index + 1)
-                                            },
-                                            enabled = index < queue.lastIndex,
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.KeyboardArrowDown,
-                                                contentDescription = "Move Down",
-                                                tint = if (index < queue.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    if (index > 0) viewModel.moveTrack(index, index - 1)
+                                                },
+                                                enabled = index > 0,
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.KeyboardArrowUp,
+                                                    contentDescription = "Move Up",
+                                                    tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (index < queue.lastIndex) viewModel.moveTrack(index, index + 1)
+                                                },
+                                                enabled = index < queue.lastIndex,
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = "Move Down",
+                                                    tint = if (index < queue.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -772,7 +765,7 @@ private fun QueueItemThumbnail(
                         Modifier.size(46.dp)
                     }
                 )
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(if (isVideo) 0.dp else 10.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {

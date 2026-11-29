@@ -159,18 +159,18 @@ fun GeneralSettingsScreen(
                 )
                 SettingsDivider()
                 SettingsToggleRow(
-                    title = "Stop audio immediately on new selection",
+                    title = "Stop media immediately on new selection",
                     subtitle = if (state.stopImmediatelyOnNewTrack)
-                        "Stops currently playing audio immediately when a new song is picked (Default)"
+                        "Stops currently playing playback immediately when a new item is picked (Default)"
                     else
-                        "Keeps existing audio playing in background until the new song finishes loading",
+                        "Keeps existing playback running in background until the new item finishes loading",
                     checked = state.stopImmediatelyOnNewTrack,
                     onCheckedChange = { settingsManager.setStopImmediatelyOnNewTrack(it) }
                 )
                 SettingsDivider()
                 SettingsToggleRow(
                     title = "Gapless Playback",
-                    subtitle = "Seamless transitions between queued songs",
+                    subtitle = "Seamless transitions between queued tracks",
                     checked = state.gaplessPlayback,
                     onCheckedChange = { settingsManager.setGaplessPlayback(it) }
                 )
@@ -594,7 +594,7 @@ fun InfoDetailScreen(
 
                     Text(
                         text = "• Background Playback Stopping: If playback stops when the screen is turned off, navigate to Android Settings > Apps > Seitharol > Battery, and select 'Unrestricted' or disable aggressive Battery Optimization.\n\n" +
-                            "• Audio & Video Downloads: Downloaded songs and videos are saved to your device's Music and Video folders and are immediately available in the 'Local' tab and your device's file manager.\n\n" +
+                            "• Audio & Video Downloads: Downloaded audio, podcasts, movies, and videos are saved to your device's Music and Video folders and are immediately available in Local Media and your device's file manager.\n\n" +
                             "• Lyrics Out of Sync: While viewing synchronized lyrics in the player screen, tap the +/- buttons to adjust timing offsets in 100ms increments for perfect vocal alignment.\n\n" +
                             "• Streaming Bitrates: You can customize default streaming and download bitrates under Settings > Audio Quality.",
                         style = MaterialTheme.typography.bodyMedium,

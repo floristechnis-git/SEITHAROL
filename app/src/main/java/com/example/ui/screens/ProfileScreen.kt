@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 fun ProfileScreen(
     viewModel: CascadeViewModel,
     onNavigateToSoundSettings: () -> Unit,
+    onOpenWidgets: () -> Unit = {},
     onOpenNotifications: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenInfoPage: (com.seitharol.ui.settings.InfoPageType) -> Unit = {},
@@ -67,10 +68,16 @@ fun ProfileScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         LazyColumn(
             modifier = Modifier
+                .widthIn(max = 860.dp)
                 .fillMaxSize()
+                .align(Alignment.TopCenter)
                 .background(MaterialTheme.colorScheme.background)
                 .testTag("profile_screen"),
             contentPadding = PaddingValues(bottom = 225.dp)
@@ -381,6 +388,64 @@ fun ProfileScreen(
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable(onClick = onOpenWidgets),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Widgets,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Home Screen Widgets",
+                                        fontSize = 14.5.sp,
+                                        fontFamily = OutfitFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "6 styles • capsule, search, recommendations & live player",
+                                        fontSize = 11.5.sp,
+                                        fontFamily = OutfitFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "Open Widgets",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 
@@ -410,7 +475,7 @@ fun ProfileScreen(
                             )
                             Text(
                                 text = if (isOfflineMode)
-                                    "Active • Playing ${downloadedTracks.size} cached offline songs"
+                                    "Active • Playing ${downloadedTracks.size} cached offline items"
                                 else
                                     "Forces pure on-device cached playback (${downloadedTracks.size} saved)",
                                 fontSize = 12.sp,
@@ -425,7 +490,7 @@ fun ProfileScreen(
                                 viewModel.setOfflineMode(enabled)
                                 coroutineScope.launch {
                                     val msg = if (enabled) {
-                                        "Airplane Mode Offline enabled (${downloadedTracks.size} offline songs ready)."
+                                        "Airplane Mode Offline enabled (${downloadedTracks.size} offline files + local storage ready)."
                                     } else {
                                         "Airplane Mode Offline disabled. Online streaming restored."
                                     }
@@ -653,7 +718,7 @@ fun ProfileScreen(
                 },
                 text = {
                     Text(
-                        text = "This will flush cached audio/video streams, clear temporary search history, and reset playback checkpoints. Your downloaded offline songs will be preserved.",
+                        text = "This will flush cached audio/video streams, clear temporary search history, and reset playback checkpoints. Your downloaded offline media will be preserved.",
                         fontFamily = OutfitFontFamily,
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -753,44 +818,25 @@ fun EditProfileDialog(
         )
     }
 
-    val showDatePicker = {
-        val currentCal = Calendar.getInstance()
-        val defaultYear = currentCal.get(Calendar.YEAR) - (age.toIntOrNull() ?: 20)
-        val defaultMonth = currentCal.get(Calendar.MONTH)
-        val defaultDay = currentCal.get(Calendar.DAY_OF_MONTH)
+    var showDobPicker by remember { mutableStateOf(false) }
 
-        val dpd = DatePickerDialog(
-            context,
-            { _, year, monthOfYear, dayOfMonth ->
-                val selectedCal = Calendar.getInstance().apply {
-                    set(Calendar.YEAR, year)
-                    set(Calendar.MONTH, monthOfYear)
-                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                }
-                val isoFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-                val displayFormat = SimpleDateFormat("MMMM d, yyyy", Locale.US)
-                birthdateIso = isoFormat.format(selectedCal.time)
-                birthdateDisplay = displayFormat.format(selectedCal.time)
-
-                val today = Calendar.getInstance()
-                var ageYears = today.get(Calendar.YEAR) - year
-                if (today.get(Calendar.DAY_OF_YEAR) < selectedCal.get(Calendar.DAY_OF_YEAR)) {
-                    ageYears--
-                }
-                age = ageYears.coerceAtLeast(0).toString()
-            },
-            defaultYear,
-            defaultMonth,
-            defaultDay
+    if (showDobPicker) {
+        com.seitharol.ui.components.ThemedDateOfBirthDialog(
+            initialBirthdateIso = birthdateIso,
+            fallbackAgeYears = age.toIntOrNull() ?: 20,
+            onDismiss = { showDobPicker = false },
+            onDateSelected = { isoStr, dispStr, calcAge ->
+                birthdateIso = isoStr
+                birthdateDisplay = dispStr
+                age = calcAge.toString()
+            }
         )
-        dpd.datePicker.maxDate = System.currentTimeMillis()
-        dpd.show()
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(5.dp),
         title = {
             Text(
                 text = "Edit Profile",
@@ -821,7 +867,7 @@ fun EditProfileDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { showDatePicker() }
+                        .clickable { showDobPicker = true }
                 ) {
                     OutlinedTextField(
                         value = birthdateDisplay,
@@ -836,7 +882,7 @@ fun EditProfileDialog(
                             )
                         },
                         trailingIcon = {
-                            IconButton(onClick = { showDatePicker() }) {
+                            IconButton(onClick = { showDobPicker = true }) {
                                 Icon(
                                     imageVector = Icons.Outlined.Cake,
                                     contentDescription = "Select Date of Birth",
@@ -855,22 +901,6 @@ fun EditProfileDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-
-                OutlinedTextField(
-                    value = age,
-                    onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 3) age = it },
-                    label = { Text("Age", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        cursorColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         },
         confirmButton = {

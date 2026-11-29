@@ -101,6 +101,16 @@
             </intent-filter>
         </activity>
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <service
             android:name=".player.MediaPlaybackService"
             android:exported="false"
@@ -118,6 +128,82 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.seitharol.widgets.SeitharolWidgetActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name="com.seitharol.widgets.CapsulePlayerWidgetProvider"
+            android:exported="true"
+            android:label="Capsule Player">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_capsule" />
+        </receiver>
+
+        <receiver
+            android:name="com.seitharol.widgets.MediumPlayerWidgetProvider"
+            android:exported="true"
+            android:label="Medium Player">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_medium" />
+        </receiver>
+
+        <receiver
+            android:name="com.seitharol.widgets.SearchPlayWidgetProvider"
+            android:exported="true"
+            android:label="Search &amp; Play">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_search_play" />
+        </receiver>
+
+        <receiver
+            android:name="com.seitharol.widgets.DailyRecommendationWidgetProvider"
+            android:exported="true"
+            android:label="Daily Recommendation">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_daily_recommendation" />
+        </receiver>
+
+        <receiver
+            android:name="com.seitharol.widgets.RecommendedPlayerWidgetProvider"
+            android:exported="true"
+            android:label="Recommended Player">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_recommended_player" />
+        </receiver>
+
+        <receiver
+            android:name="com.seitharol.widgets.LargePlayerWidgetProvider"
+            android:exported="true"
+            android:label="Large Player">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_large_player" />
         </receiver>
     </application>
 

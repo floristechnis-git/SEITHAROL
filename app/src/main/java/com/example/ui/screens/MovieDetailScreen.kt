@@ -657,7 +657,7 @@ fun MovieDetailScreen(
                                     modifier = Modifier
                                         .width(124.dp)
                                         .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(0.dp))
                                         .background(MaterialTheme.colorScheme.surface)
                                 ) {
                                     AsyncImage(

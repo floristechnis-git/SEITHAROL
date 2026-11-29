@@ -623,7 +623,7 @@ fun SoundSettingsScreen(
                                 color = SeitharolDark
                             )
                             Text(
-                                text = "Seamless transitions without silence between songs",
+                                text = "Seamless transitions without silence between tracks",
                                 fontSize = 11.sp,
                                 fontFamily = OutfitFontFamily,
                                 color = SeitharolTextSecondary

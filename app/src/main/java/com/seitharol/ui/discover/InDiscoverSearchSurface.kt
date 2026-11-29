@@ -48,6 +48,7 @@ fun InDiscoverSearchSurface(
     audioPlayerManager: AudioPlayerManager,
     personalizedRecommendations: List<NormalizedTrack> = emptyList(),
     onSearch: suspend (String) -> List<NormalizedTrack>,
+    onSelectForPreview: (NormalizedTrack) -> Unit = {},
     onOpenDownloadPicker: (NormalizedTrack) -> Unit,
     onOpenFullSong: (NormalizedTrack) -> Unit,
     onVisitArtist: (String, String?) -> Unit = { _, _ -> },
@@ -131,7 +132,7 @@ fun InDiscoverSearchSurface(
                 },
                 placeholder = {
                     Text(
-                        text = "Search song, artist, or paste Spotify link...",
+                        text = "Search music, video, artist, or link...",
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -227,7 +228,7 @@ fun InDiscoverSearchSurface(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "No songs found for \"${query.trim()}\"",
+                            text = "No results found for \"${query.trim()}\"",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 14.sp
                         )
@@ -294,7 +295,7 @@ fun InDiscoverSearchSurface(
                             .clickable {
                                 focusManager.clearFocus(force = true)
                                 keyboardController?.hide()
-                                onOpenFullSong(item)
+                                onSelectForPreview(item)
                             }
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {

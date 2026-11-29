@@ -175,7 +175,7 @@ fun PlaylistScreen(
         if (isPersonalPlaylist && shareableOnlineTracks.isEmpty()) {
             Toast.makeText(
                 context,
-                "Add at least one online song (YouTube / JioSaavn) to share this playlist.",
+                "Add at least one online item (YouTube / JioSaavn) to share this playlist.",
                 Toast.LENGTH_SHORT
             ).show()
         } else {
@@ -660,7 +660,7 @@ fun PlaylistScreen(
                         Spacer(modifier = Modifier.width(16.dp))
                         Column {
                             Text(
-                                text = if (isPersonalPlaylist) "Share Playlist (Online Songs Only)" else "Share Playlist",
+                                text = if (isPersonalPlaylist) "Share Playlist (Online Items Only)" else "Share Playlist",
                                 fontFamily = OutfitFontFamily,
                                 fontSize = 15.sp,
                                 color = SeitharolDark

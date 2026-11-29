@@ -108,7 +108,12 @@ class DiscoverFeedSeeder(
             async {
                 runCatching {
                     InnerTubeStreamExtractor.fetchAutomixQueue(seedVid, limit = 12)
-                        .filter { it.videoId != seedVid }
+                        .filter { yt ->
+                            yt.videoId != seedVid &&
+                                yt.videoType != "MUSIC_VIDEO_TYPE_UGC" &&
+                                (!InnerTubeStreamExtractor.isRectangularVideoThumbnailUrl(yt.thumbnailUrl) ||
+                                    yt.videoType == "MUSIC_VIDEO_TYPE_ATV")
+                        }
                         .map { yt ->
                             NormalizedTrack(
                                 source = TrackSource.YOUTUBE,

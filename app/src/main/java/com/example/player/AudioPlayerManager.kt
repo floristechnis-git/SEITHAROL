@@ -75,12 +75,15 @@ data class PlayerState(
     val loudnessGainDb: Float = 0f,
     val currentPresetName: String = "Flat",
     val sleepTimerMinutesLeft: Int = 0,
+    val sleepTimerRemainingMs: Long = 0L,
+    val sleepTimerPaused: Boolean = false,
     val isSingleTrackPlayback: Boolean = false,
     val isPartOfPlaylist: Boolean = false,
     val isVideoMode: Boolean = false,
     val isVideoFrameRendered: Boolean = false,
     val videoAspectRatio: Float = 16f / 9f,
     val isMuted: Boolean = false,
+    val isPausedWhileLoading: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val bufferedPositionMs: Long = 0L,
     val bufferedFraction: Float = 0f,
@@ -149,6 +152,10 @@ class AudioPlayerManager(
     private var activeSponsorSegments: List<SponsorSegment> = emptyList()
     private var positionJob: Job? = null
     private var sleepTimerJob: Job? = null
+    @Volatile
+    private var sleepTimerRemMs: Long = 0L
+    @Volatile
+    private var sleepTimerPausedFlag: Boolean = false
     private var loadTrackJob: Job? = null
     private var retryJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
@@ -538,11 +545,15 @@ class AudioPlayerManager(
             val savedRepeat = runCatching { RepeatMode.valueOf(root.optString("repeatMode", RepeatMode.OFF.name)) }
                 .getOrDefault(RepeatMode.OFF)
             val savedShuffle = root.optBoolean("isShuffle", false)
-            val localLyrics = parseLrc(restoredTrack.lyrics)
-            val activeIdx = localLyrics.indexOfLast { it.timestampMs <= savedPos }
+            val savedOffset = com.seitharol.data.local.OfflineLyricsStore.getSavedOffsetMs(context, restoredTrack.id)
+            val offlineLrc = restoredTrack.lyrics.ifBlank {
+                com.seitharol.data.local.OfflineLyricsStore.loadLyrics(context, restoredTrack.id).orEmpty()
+            }
+            val localLyrics = parseLrc(offlineLrc)
+            val activeIdx = localLyrics.indexOfLast { it.timestampMs <= savedPos + savedOffset + LYRIC_SYNC_LEAD_MS }
 
             _state.value = _state.value.copy(
-                currentTrack = restoredTrack,
+                currentTrack = if (offlineLrc.isNotBlank() && restoredTrack.lyrics.isBlank()) restoredTrack.copy(lyrics = offlineLrc) else restoredTrack,
                 queue = restoredQueue,
                 currentIndex = savedIdx,
                 currentPositionMs = savedPos,
@@ -551,12 +562,13 @@ class AudioPlayerManager(
                 isShuffle = savedShuffle,
                 isPlaying = false,
                 isBuffering = false,
+                isPausedWhileLoading = false,
+                lyricOffsetMs = savedOffset,
                 lyricLines = if (restoredTrack.isVideoTrack) emptyList() else localLyrics,
                 activeLyricIndex = if (restoredTrack.isVideoTrack) -1 else activeIdx,
                 isSingleTrackPlayback = root.optBoolean("isSingleTrackPlayback", false),
                 isPartOfPlaylist = root.optBoolean("isPartOfPlaylist", true),
-                isVideoMode = restoredTrack.genre.equals("YouTube Video", ignoreCase = true) ||
-                    restoredTrack.album.equals("YouTube Video", ignoreCase = true)
+                isVideoMode = restoredTrack.isVideoTrack
             )
             if (!restoredTrack.isVideoTrack && localLyrics.isEmpty()) {
                 ensureLyricsLoaded(forceRetry = false)
@@ -946,14 +958,14 @@ class AudioPlayerManager(
             val lowRam = isLowMemoryDevice()
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (lowRam) 18_000 else 24_000,
-                    /* maxBufferMs = */ if (lowRam) 50_000 else 65_000,
+                    /* minBufferMs = */ if (lowRam) 10_000 else 14_000,
+                    /* maxBufferMs = */ if (lowRam) 22_000 else 30_000,
                     /* bufferForPlaybackMs = */ 400,
                     /* bufferForPlaybackAfterRebufferMs = */ 1200
                 )
-                .setTargetBufferBytes(if (lowRam) 10 * 1024 * 1024 else 16 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .setBackBuffer(/* backBufferDurationMs = */ if (lowRam) 10_000 else 20_000, /* retainBackBufferFromKeyframe = */ true)
+                .setTargetBufferBytes(if (lowRam) 6 * 1024 * 1024 else 10 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBackBuffer(/* backBufferDurationMs = */ if (lowRam) 8_000 else 15_000, /* retainBackBufferFromKeyframe = */ true)
                 .build()
 
             val builder = ExoPlayer.Builder(context)
@@ -1000,6 +1012,9 @@ class AudioPlayerManager(
                                         _state.value = _state.value.copy(isBuffering = true)
                                     }
                                     _state.value.currentTrack?.id?.let { startBufferingWatchdog(it) }
+                                } else if (_state.value.isPausedWhileLoading || loadTrackJob?.isActive == true) {
+                                    seekBufferingDebounceJob?.cancel()
+                                    _state.value = _state.value.copy(isBuffering = true, isPlaying = false)
                                 } else {
                                     seekBufferingDebounceJob?.cancel()
                                     _state.value = _state.value.copy(isBuffering = false, isPlaying = false)
@@ -1036,6 +1051,9 @@ class AudioPlayerManager(
                                 if (userRequestedPlay && !playWhenReady) {
                                     playWhenReady = true
                                     play()
+                                } else if (!userRequestedPlay && playWhenReady) {
+                                    playWhenReady = false
+                                    pause()
                                 }
                                 val activelyPlaying = userRequestedPlay && playWhenReady
                                 val detectedRatio = computeVideoAspectRatio(videoSize)
@@ -1053,6 +1071,7 @@ class AudioPlayerManager(
                                 _state.value = _state.value.copy(
                                     isBuffering = false,
                                     isPlaying = activelyPlaying,
+                                    isPausedWhileLoading = false,
                                     isEnded = false,
                                     durationMs = safeDur,
                                     bufferedPositionMs = realBufPos,
@@ -1065,11 +1084,11 @@ class AudioPlayerManager(
                                 initEqualizer(audioSessionId)
                                 persistCurrentPlaybackState()
                                 val exactDurSec = (safeDur / 1000L).takeIf { it > 15L && it != 210L } ?: 0L
-                                val needsDurationCalibration = exactDurSec > 0L &&
+                                val needsDurationRefresh = exactDurSec > 0L &&
                                     lastLyricsFetchDurationSec > 0L &&
-                                    kotlin.math.abs(exactDurSec - lastLyricsFetchDurationSec) > 2L
-                                if (_state.value.lyricLines.isEmpty() || (exactDurSec > 0L && lastLyricsFetchDurationSec == 0L) || needsDurationCalibration) {
-                                    ensureLyricsLoaded(forceRetry = needsDurationCalibration || lastLyricsFetchDurationSec == 0L)
+                                    kotlin.math.abs(exactDurSec - lastLyricsFetchDurationSec) > 8L
+                                if (_state.value.lyricLines.isEmpty() || (exactDurSec > 0L && lastLyricsFetchDurationSec == 0L) || needsDurationRefresh) {
+                                    ensureLyricsLoaded(forceRetry = needsDurationRefresh || lastLyricsFetchDurationSec == 0L)
                                 }
                                 if (activelyPlaying) {
                                     startPositionTracker()
@@ -1700,10 +1719,37 @@ class AudioPlayerManager(
                     ensureVideoCaptionsLoaded(track, movieMeta?.captionVttUrl)
                 }
                 runCatching {
-                    player.trackSelectionParameters = player.trackSelectionParameters
+                    val paramsBuilder = player.trackSelectionParameters
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !_state.value.isCaptionsEnabled)
-                        .build()
+                    if (movieMeta != null) {
+                        val capHeight = AppSettingsManager.getInstance(context).state.value.movieStreamQuality.maxHeight
+                        if (capHeight != Int.MAX_VALUE) {
+                            paramsBuilder
+                                .setMaxVideoSize(Int.MAX_VALUE, capHeight)
+                                .setMaxVideoBitrate(
+                                    when {
+                                        capHeight <= 240 -> 550_000
+                                        capHeight <= 360 -> 950_000
+                                        capHeight <= 480 -> 1_600_000
+                                        capHeight <= 720 -> 3_200_000
+                                        else -> 6_500_000
+                                    }
+                                )
+                                .setForceLowestBitrate(capHeight <= 360)
+                        } else {
+                            paramsBuilder
+                                .clearVideoSizeConstraints()
+                                .setMaxVideoBitrate(Int.MAX_VALUE)
+                                .setForceLowestBitrate(false)
+                        }
+                    } else if (isVideo) {
+                        paramsBuilder
+                            .clearVideoSizeConstraints()
+                            .setMaxVideoBitrate(Int.MAX_VALUE)
+                            .setForceLowestBitrate(false)
+                    }
+                    player.trackSelectionParameters = paramsBuilder.build()
                 }
                 if (movieMeta != null) {
                     val headers = mutableMapOf<String, String>()
@@ -1717,21 +1763,44 @@ class AudioPlayerManager(
                         .setReadTimeoutMs(20_000)
                         .setAllowCrossProtocolRedirects(true)
                         .setDefaultRequestProperties(headers)
-                    val movieSourceFactory = DefaultMediaSourceFactory(movieHttpFactory)
+                    val upstreamMovieFactory: androidx.media3.datasource.DataSource.Factory =
+                        getOrCreateMovieLookaheadCache(context)?.let { diskCache ->
+                            androidx.media3.datasource.cache.CacheDataSource.Factory()
+                                .setCache(diskCache)
+                                .setUpstreamDataSourceFactory(movieHttpFactory)
+                                .setCacheWriteDataSinkFactory(
+                                    androidx.media3.datasource.cache.CacheDataSink.Factory()
+                                        .setCache(diskCache)
+                                        .setFragmentSize(512L * 1024L)
+                                )
+                                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                        } ?: movieHttpFactory
+                    val movieSourceFactory = DefaultMediaSourceFactory(upstreamMovieFactory)
                     val movieSource = if (movieMeta.isHls || singleUrl.contains(".m3u8", ignoreCase = true)) {
-                        androidx.media3.exoplayer.hls.HlsMediaSource.Factory(movieHttpFactory)
+                        androidx.media3.exoplayer.hls.HlsMediaSource.Factory(upstreamMovieFactory)
                             .setAllowChunklessPreparation(true)
                             .createMediaSource(mediaItem)
                     } else {
                         movieSourceFactory.createMediaSource(mediaItem)
                     }
+                    runCatching {
+                        player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                    }
                     // Always pass explicit start position (including 0L) so HLS playlists without VOD ENDLIST
                     // start cleanly from 0:00 instead of jumping into a mid-stream window.
                     player.setMediaSource(movieSource, effectiveStartPos.coerceAtLeast(0L))
-                } else if (effectiveStartPos > 0L) {
-                    player.setMediaItem(mediaItem, effectiveStartPos)
                 } else {
-                    player.setMediaItem(mediaItem, 0L)
+                    runCatching {
+                        player.setSeekParameters(
+                            if (isVideo) androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC
+                            else androidx.media3.exoplayer.SeekParameters.DEFAULT
+                        )
+                    }
+                    if (effectiveStartPos > 0L) {
+                        player.setMediaItem(mediaItem, effectiveStartPos)
+                    } else {
+                        player.setMediaItem(mediaItem, 0L)
+                    }
                 }
             }
             player.playWhenReady = userRequestedPlay
@@ -1800,7 +1869,7 @@ class AudioPlayerManager(
                 if (!player.isPlaying && !_state.value.isPlaying && !isSeekingOrBuffering) {
                     break
                 }
-                val isPastGracePeriod = (nowMs - lastUserSeekTimestamp) > 700L
+                val isPastGracePeriod = (nowMs - lastUserSeekTimestamp) > 180L
                 val loadedMediaId = player.currentMediaItem?.mediaId
                 val matchesActiveTrack = loadTrackJob?.isActive != true &&
                     !loadedMediaId.isNullOrBlank() &&
@@ -2189,6 +2258,10 @@ class AudioPlayerManager(
         userRequestedPlay = false
         seekBufferingDebounceJob?.cancel()
         bufferingWatchdogJob?.cancel()
+        seekRecoveryJob?.cancel()
+        sleepTimerJob?.cancel()
+        sleepTimerRemMs = 0L
+        sleepTimerPausedFlag = false
         isRetryingOrLoading = false
         positionJob?.cancel()
         loadTrackJob?.cancel()
@@ -2203,10 +2276,16 @@ class AudioPlayerManager(
         _state.value = _state.value.copy(
             isPlaying = false,
             isBuffering = false,
+            isPausedWhileLoading = false,
             currentPositionMs = 0L,
             currentTrack = null,
             queue = emptyList(),
-            currentIndex = 0
+            currentIndex = 0,
+            lyricLines = emptyList(),
+            activeLyricIndex = -1,
+            sleepTimerMinutesLeft = 0,
+            sleepTimerRemainingMs = 0L,
+            sleepTimerPaused = false
         )
         playbackPrefs.edit().remove("saved_session_json").apply()
         try {
@@ -2390,18 +2469,27 @@ class AudioPlayerManager(
 
         loadTrackJob = coroutineScope.launch {
             try {
-                val localLyrics = parseLrc(current.lyrics)
-                val expectedDuration = if (current.durationMs > 0L) current.durationMs else 210000L
+                val savedTrackOffset = com.seitharol.data.local.OfflineLyricsStore.getSavedOffsetMs(context, current.id)
+                val cachedOfflineLrc = current.lyrics.ifBlank {
+                    com.seitharol.data.local.OfflineLyricsStore.loadLyrics(context, current.id).orEmpty()
+                }
+                val workingTrack = if (cachedOfflineLrc.isNotBlank() && current.lyrics.isBlank()) {
+                    current.copy(lyrics = cachedOfflineLrc)
+                } else current
+                val localLyrics = parseLrc(cachedOfflineLrc)
+                val expectedDuration = if (workingTrack.durationMs > 0L) workingTrack.durationMs else 210000L
                 val initialPos = resumePositionMs.coerceAtLeast(0L)
-                val initialLyricIdx = localLyrics.indexOfLast { it.timestampMs <= initialPos + _state.value.lyricOffsetMs + LYRIC_SYNC_LEAD_MS }
-                val isVideoTrack = current.isVideoTrack
+                val initialLyricIdx = localLyrics.indexOfLast { it.timestampMs <= initialPos + savedTrackOffset + LYRIC_SYNC_LEAD_MS }
+                val isVideoTrack = workingTrack.isVideoTrack
 
-                recordSessionPlayed(current)
+                recordSessionPlayed(workingTrack)
                 _state.value = _state.value.copy(
-                    currentTrack = current,
+                    currentTrack = workingTrack,
                     isBuffering = true,
+                    isPausedWhileLoading = false,
                     durationMs = expectedDuration,
                     currentPositionMs = initialPos,
+                    lyricOffsetMs = savedTrackOffset,
                     lyricLines = if (isVideoTrack) emptyList() else localLyrics,
                     isLyricsLoading = !isVideoTrack && localLyrics.isEmpty() && !resolverEngine.isOfflineMode.value,
                     activeLyricIndex = if (isVideoTrack) -1 else initialLyricIdx,
@@ -2551,12 +2639,13 @@ class AudioPlayerManager(
                 }
 
                 val activeTrack = _state.value.currentTrack
-                if (!isActive || !userRequestedPlay || playbackLoadGeneration != loadGeneration ||
+                val keepLoadingPaused = !userRequestedPlay && _state.value.isPausedWhileLoading
+                if (!isActive || (!userRequestedPlay && !keepLoadingPaused) || playbackLoadGeneration != loadGeneration ||
                     activeTrack?.id != current.id || activeTrack.preferredAudioLanguage != current.preferredAudioLanguage
                 ) {
                     if (!userRequestedPlay) {
                         isRetryingOrLoading = false
-                        _state.value = _state.value.copy(isBuffering = false, isPlaying = false)
+                        _state.value = _state.value.copy(isBuffering = false, isPlaying = false, isPausedWhileLoading = false)
                     }
                     return@launch
                 }
@@ -2856,6 +2945,35 @@ class AudioPlayerManager(
         _state.value = _state.value.copy(
             isPlaying = false,
             isBuffering = false,
+            isPausedWhileLoading = false,
+            currentPositionMs = currentPos.coerceAtLeast(0L)
+        )
+        persistCurrentPlaybackState()
+    }
+
+    /**
+     * Pauses playback intent while keeping active network loading/buffering running in the background.
+     * When loading completes, ExoPlayer remains paused until the user explicitly unpauses.
+     */
+    fun pauseWhilePreservingLoad() {
+        userRequestedPlay = false
+        seekBufferingDebounceJob?.cancel()
+        bufferingWatchdogJob?.cancel()
+        val player = exoPlayer
+        val currentPos = player?.currentPosition?.takeIf { it > 0L } ?: _state.value.currentPositionMs
+        val isLoadingInProgress = loadTrackJob?.isActive == true ||
+            _state.value.isBuffering ||
+            player?.playbackState == Player.STATE_BUFFERING
+        try {
+            player?.playWhenReady = false
+            player?.pause()
+            videoExoPlayer?.playWhenReady = false
+            videoExoPlayer?.pause()
+        } catch (_: Throwable) {}
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            isBuffering = isLoadingInProgress,
+            isPausedWhileLoading = isLoadingInProgress,
             currentPositionMs = currentPos.coerceAtLeast(0L)
         )
         persistCurrentPlaybackState()
@@ -2865,10 +2983,15 @@ class AudioPlayerManager(
         hasUserInitiatedPlaybackThisSession = true
         ensurePlayerInitialized()
         val player = exoPlayer ?: return
-        // Only pause when audio is actively playing!
-        // When paused, ended, buffering, or stalled in background, tapping toggle MUST start/resume/replay playback.
-        if (_state.value.isPlaying && player.isPlaying) {
+        val currentlyPlaying = _state.value.isPlaying && player.isPlaying
+        val currentlyLoadingWithPlayIntent = userRequestedPlay &&
+            !_state.value.isPausedWhileLoading &&
+            (_state.value.isBuffering || loadTrackJob?.isActive == true || player.playbackState == Player.STATE_BUFFERING)
+
+        if (currentlyPlaying) {
             pause()
+        } else if (currentlyLoadingWithPlayIntent) {
+            pauseWhilePreservingLoad()
         } else {
             userRequestedPlay = true
             val current = _state.value.currentTrack
@@ -2881,22 +3004,35 @@ class AudioPlayerManager(
 
             _state.value = _state.value.copy(
                 isEnded = false,
+                isPausedWhileLoading = false,
                 currentPositionMs = savedResumePos
             )
 
             if (current != null) {
                 val now = System.currentTimeMillis()
-                val activelyResolving = loadTrackJob?.isActive == true &&
-                    (now - lastLoadStartedAtMs) < 4_500L
-                val activelySeekingOrBuffering = player.playbackState == Player.STATE_BUFFERING &&
+                val sameMediaBuffering = player.currentMediaItem?.mediaId == current.id &&
                     player.playerError == null &&
-                    ((now - lastUserSeekTimestamp) < 6_000L || (bufferingStartedAtMs > 0L && (now - bufferingStartedAtMs) < 6_000L))
+                    player.playbackState == Player.STATE_BUFFERING
+                val activelyResolving = loadTrackJob?.isActive == true &&
+                    (_state.value.isPausedWhileLoading || (now - lastLoadStartedAtMs) < 12_000L)
+                val activelySeekingOrBuffering = sameMediaBuffering &&
+                    (_state.value.isPausedWhileLoading ||
+                        (now - lastLoadStartedAtMs) < 12_000L ||
+                        (now - lastUserSeekTimestamp) < 12_000L ||
+                        (bufferingStartedAtMs > 0L && (now - bufferingStartedAtMs) < 12_000L))
 
                 if (activelyResolving || activelySeekingOrBuffering) {
                     requestAudioFocus()
                     player.playWhenReady = true
-                    player.play()
-                    _state.value = _state.value.copy(isBuffering = true, isEnded = false)
+                    if (player.playbackState == Player.STATE_READY) {
+                        player.play()
+                    }
+                    _state.value = _state.value.copy(
+                        isBuffering = loadTrackJob?.isActive == true || player.playbackState == Player.STATE_BUFFERING,
+                        isPlaying = player.playbackState == Player.STATE_READY,
+                        isPausedWhileLoading = false,
+                        isEnded = false
+                    )
                     MediaPlaybackService.startService(context)
                     return
                 }
@@ -2917,6 +3053,7 @@ class AudioPlayerManager(
                     _state.value = _state.value.copy(
                         isPlaying = true,
                         isBuffering = false,
+                        isPausedWhileLoading = false,
                         isEnded = false,
                         currentPositionMs = 0L
                     )
@@ -2937,7 +3074,7 @@ class AudioPlayerManager(
                     return
                 }
 
-                // If player was stalled in STATE_BUFFERING (>6s), STATE_IDLE, STATE_ENDED, or had an error
+                // If player was stalled in STATE_BUFFERING (>12s), STATE_IDLE, STATE_ENDED, or had an error
                 // (e.g. after background auto-pause or socket drop), reload cleanly at savedResumePos!
                 val isPlayerStalledOrNeedsReload = player.playbackState == Player.STATE_IDLE ||
                     player.playbackState == Player.STATE_ENDED ||
@@ -2965,7 +3102,7 @@ class AudioPlayerManager(
                             vp.play()
                         }
                     }
-                    _state.value = _state.value.copy(isPlaying = true, isBuffering = false, isEnded = false)
+                    _state.value = _state.value.copy(isPlaying = true, isBuffering = false, isPausedWhileLoading = false, isEnded = false)
                     startPositionTracker()
                     persistCurrentPlaybackState()
                     MediaPlaybackService.startService(context)
@@ -3053,16 +3190,26 @@ class AudioPlayerManager(
             startPositionTracker()
         }
 
-        // Recover only if ExoPlayer encountered a genuine error or fell back to STATE_IDLE after seeking
+        // Recover if ExoPlayer encountered an error, fell back to STATE_IDLE, or stalled in STATE_BUFFERING after seeking
         seekRecoveryJob?.cancel()
         if (userRequestedPlay && current != null) {
             val expectedId = current.id
+            val isMovieOrVideo = com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(current) || current.isVideoTrack
             seekRecoveryJob = coroutineScope.launch {
-                delay(8_000L)
+                delay(if (isMovieOrVideo) 10_000L else 8_000L)
                 val p = exoPlayer ?: return@launch
+                val stuckBuffering = isMovieOrVideo &&
+                    p.playbackState == Player.STATE_BUFFERING &&
+                    p.bufferedPosition <= clamped + 2_000L
                 if (isActive && userRequestedPlay && _state.value.currentTrack?.id == expectedId && !p.isPlaying &&
-                    (p.playerError != null || p.playbackState == Player.STATE_IDLE)
+                    (p.playerError != null || p.playbackState == Player.STATE_IDLE || stuckBuffering)
                 ) {
+                    if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(current)) {
+                        com.seitharol.data.resolver.VidLinkRawMovieStreamer.markStreamFailed(
+                            trackId = current.id,
+                            failedUrl = activeMovieRawStream?.streamUrl ?: _state.value.activeStream?.streamUrl
+                        )
+                    }
                     loadAndPlayCurrent(
                         resumePositionMs = clamped,
                         forceRefresh = true,
@@ -3206,7 +3353,11 @@ class AudioPlayerManager(
     }
 
     fun adjustLyricOffset(deltaMs: Long) {
-        val newOffset = (_state.value.lyricOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L)
+        val current = _state.value.currentTrack
+        val newOffset = (_state.value.lyricOffsetMs + deltaMs).coerceIn(-15_000L, 15_000L)
+        if (current != null) {
+            com.seitharol.data.local.OfflineLyricsStore.saveOffsetMs(context, current.id, newOffset)
+        }
         val pos = (exoPlayer?.currentPosition?.takeIf { it > 0L } ?: _state.value.currentPositionMs).coerceAtLeast(0L)
         val updatedIdx = _state.value.lyricLines.indexOfLast {
             it.timestampMs <= pos + newOffset + LYRIC_SYNC_LEAD_MS
@@ -3220,21 +3371,75 @@ class AudioPlayerManager(
     fun setSleepTimer(minutes: Int) {
         sleepTimerJob?.cancel()
         if (minutes <= 0) {
-            _state.value = _state.value.copy(sleepTimerMinutesLeft = 0)
+            sleepTimerRemMs = 0L
+            sleepTimerPausedFlag = false
+            _state.value = _state.value.copy(
+                sleepTimerMinutesLeft = 0,
+                sleepTimerRemainingMs = 0L,
+                sleepTimerPaused = false
+            )
             return
         }
 
-        _state.value = _state.value.copy(sleepTimerMinutesLeft = minutes)
+        sleepTimerRemMs = minutes * 60_000L
+        sleepTimerPausedFlag = false
+        _state.value = _state.value.copy(
+            sleepTimerMinutesLeft = minutes,
+            sleepTimerRemainingMs = sleepTimerRemMs,
+            sleepTimerPaused = false
+        )
+        startSleepTimerLoop()
+    }
+
+    fun pauseSleepTimer() {
+        if (sleepTimerRemMs <= 0L) return
+        sleepTimerPausedFlag = true
+        _state.value = _state.value.copy(sleepTimerPaused = true)
+    }
+
+    fun resumeSleepTimer() {
+        if (sleepTimerRemMs <= 0L) return
+        sleepTimerPausedFlag = false
+        _state.value = _state.value.copy(sleepTimerPaused = false)
+        if (sleepTimerJob?.isActive != true) {
+            startSleepTimerLoop()
+        }
+    }
+
+    fun toggleSleepTimerPause() {
+        if (sleepTimerPausedFlag) resumeSleepTimer() else pauseSleepTimer()
+    }
+
+    fun cancelSleepTimer() {
+        setSleepTimer(0)
+    }
+
+    private fun startSleepTimerLoop() {
+        sleepTimerJob?.cancel()
         sleepTimerJob = coroutineScope.launch {
-            var left = minutes
-            while (left > 0) {
-                delay(60_000)
-                left--
-                _state.value = _state.value.copy(sleepTimerMinutesLeft = left)
+            while (sleepTimerRemMs > 0L && isActive) {
+                delay(1_000L)
+                if (!sleepTimerPausedFlag) {
+                    sleepTimerRemMs = (sleepTimerRemMs - 1_000L).coerceAtLeast(0L)
+                    val minsLeft = if (sleepTimerRemMs <= 0L) 0 else ((sleepTimerRemMs + 59_999L) / 60_000L).toInt()
+                    _state.value = _state.value.copy(
+                        sleepTimerMinutesLeft = minsLeft,
+                        sleepTimerRemainingMs = sleepTimerRemMs,
+                        sleepTimerPaused = false
+                    )
+                }
             }
-            pause()
-            _state.value = _state.value.copy(isPlaying = false, sleepTimerMinutesLeft = 0)
-            _skipEvent.emit("Sleep timer finished. Playback paused.")
+            if (sleepTimerRemMs <= 0L && isActive) {
+                pause()
+                sleepTimerPausedFlag = false
+                _state.value = _state.value.copy(
+                    isPlaying = false,
+                    sleepTimerMinutesLeft = 0,
+                    sleepTimerRemainingMs = 0L,
+                    sleepTimerPaused = false
+                )
+                _skipEvent.emit("Sleep timer finished. Playback paused.")
+            }
         }
     }
 
@@ -3712,12 +3917,16 @@ class AudioPlayerManager(
         if (!forceRetry && _state.value.lyricLines.isNotEmpty()) return
         if (!forceRetry && lyricsFetchJob?.isActive == true && lastLyricsFetchTrackId == track.id) return
 
-        val localLyrics = parseLrc(track.lyrics)
+        val offlineStored = com.seitharol.data.local.OfflineLyricsStore.loadLyrics(context, track.id).orEmpty()
+        val lrcSource = track.lyrics.ifBlank { offlineStored }
+        val localLyrics = parseLrc(lrcSource)
         if (localLyrics.isNotEmpty()) {
+            val savedOff = com.seitharol.data.local.OfflineLyricsStore.getSavedOffsetMs(context, track.id)
             val livePos = (exoPlayer?.currentPosition?.takeIf { it > 0L } ?: _state.value.currentPositionMs).coerceAtLeast(0L)
-            val idx = localLyrics.indexOfLast { it.timestampMs <= livePos + _state.value.lyricOffsetMs + LYRIC_SYNC_LEAD_MS }
+            val idx = localLyrics.indexOfLast { it.timestampMs <= livePos + savedOff + LYRIC_SYNC_LEAD_MS }
             _state.value = _state.value.copy(
                 lyricLines = localLyrics,
+                lyricOffsetMs = savedOff,
                 activeLyricIndex = idx,
                 isLyricsLoading = false
             )
@@ -3750,16 +3959,24 @@ class AudioPlayerManager(
                     videoId = track.id,
                     forceRefresh = forceRetry
                 )
+                if (fetchedLines.isNotEmpty()) {
+                    val serializedLrc = com.seitharol.data.local.OfflineLyricsStore.saveLines(context, track.id, fetchedLines)
+                    if (serializedLrc.isNotBlank()) {
+                        runCatching { musicRepository.updateTrackLyrics(track, serializedLrc) }
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     val activeTrack = _state.value.currentTrack
                     if (activeTrack?.id == track.id && !activeTrack.isVideoTrack && !_state.value.isVideoMode) {
                         if (fetchedLines.isNotEmpty()) {
+                            val savedOff = com.seitharol.data.local.OfflineLyricsStore.getSavedOffsetMs(context, track.id)
                             val livePos = (exoPlayer?.currentPosition?.takeIf { it > 0L } ?: _state.value.currentPositionMs).coerceAtLeast(0L)
                             val updatedIdx = fetchedLines.indexOfLast {
-                                it.timestampMs <= livePos + _state.value.lyricOffsetMs + LYRIC_SYNC_LEAD_MS
+                                it.timestampMs <= livePos + savedOff + LYRIC_SYNC_LEAD_MS
                             }
                             _state.value = _state.value.copy(
                                 lyricLines = fetchedLines,
+                                lyricOffsetMs = savedOff,
                                 activeLyricIndex = updatedIdx,
                                 isLyricsLoading = false
                             )
@@ -3774,6 +3991,73 @@ class AudioPlayerManager(
                         _state.value = _state.value.copy(isLyricsLoading = false)
                     }
                 }
+            }
+        }
+    }
+
+    fun updateTrackInfoAndLyrics(
+        targetTrack: Track,
+        newTitle: String,
+        newArtist: String,
+        newAlbum: String,
+        newArtUrl: String,
+        newLyricsText: String
+    ) {
+        coroutineScope.launch(Dispatchers.IO) {
+            val cleanTitle = newTitle.trim().ifBlank { targetTrack.title }
+            val cleanArtist = newArtist.trim().ifBlank { targetTrack.artist }
+            val cleanAlbum = newAlbum.trim()
+            val cleanArt = newArtUrl.trim().ifBlank { targetTrack.artUrl }
+            val cleanLyrics = newLyricsText.trim()
+
+            com.seitharol.data.local.OfflineLyricsStore.saveLyrics(context, targetTrack.id, cleanLyrics)
+            runCatching {
+                musicRepository.updateTrackInfoAndLyrics(
+                    track = targetTrack,
+                    title = cleanTitle,
+                    artist = cleanArtist,
+                    album = cleanAlbum,
+                    artUrl = cleanArt,
+                    lyrics = cleanLyrics
+                )
+            }
+            val parsedUpdatedLyrics = if (cleanLyrics.isBlank()) emptyList() else parseLrc(cleanLyrics)
+            withContext(Dispatchers.Main) {
+                val updatedQueue = _state.value.queue.map { q ->
+                    if (q.id == targetTrack.id) {
+                        q.copy(
+                            title = cleanTitle,
+                            artist = cleanArtist,
+                            album = cleanAlbum,
+                            artUrl = cleanArt,
+                            lyrics = cleanLyrics
+                        )
+                    } else q
+                }
+                val current = _state.value.currentTrack
+                if (current?.id == targetTrack.id) {
+                    val livePos = (exoPlayer?.currentPosition?.takeIf { it > 0L } ?: _state.value.currentPositionMs).coerceAtLeast(0L)
+                    val savedOff = _state.value.lyricOffsetMs
+                    val updatedIdx = parsedUpdatedLyrics.indexOfLast {
+                        it.timestampMs <= livePos + savedOff + LYRIC_SYNC_LEAD_MS
+                    }
+                    _state.value = _state.value.copy(
+                        currentTrack = current.copy(
+                            title = cleanTitle,
+                            artist = cleanArtist,
+                            album = cleanAlbum,
+                            artUrl = cleanArt,
+                            lyrics = cleanLyrics
+                        ),
+                        queue = updatedQueue,
+                        lyricLines = if (current.isVideoTrack || _state.value.isVideoMode) emptyList() else parsedUpdatedLyrics,
+                        activeLyricIndex = if (current.isVideoTrack || _state.value.isVideoMode) -1 else updatedIdx,
+                        isLyricsLoading = false
+                    )
+                } else {
+                    _state.value = _state.value.copy(queue = updatedQueue)
+                }
+                persistCurrentPlaybackState()
             }
         }
     }
@@ -4107,7 +4391,7 @@ class AudioPlayerManager(
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.5f, 2.0f)
+        val clamped = speed.coerceIn(0.5f, 3.0f)
         _state.value = _state.value.copy(playbackSpeed = clamped)
         try {
             exoPlayer?.setPlaybackSpeed(clamped)
@@ -4215,5 +4499,23 @@ class AudioPlayerManager(
         runCatching { exoPlayer?.release() }
         exoPlayer = null
         coroutineScope.cancel()
+    }
+
+    companion object {
+        @Volatile
+        private var movieLookaheadCache: androidx.media3.datasource.cache.SimpleCache? = null
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        private fun getOrCreateMovieLookaheadCache(appContext: Context): androidx.media3.datasource.cache.SimpleCache? {
+            movieLookaheadCache?.let { return it }
+            return synchronized(AudioPlayerManager::class.java) {
+                movieLookaheadCache ?: runCatching {
+                    val cacheDir = File(appContext.cacheDir, "movie_lookahead_cache").apply { mkdirs() }
+                    val evictor = androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(140L * 1024L * 1024L)
+                    val dbProvider = androidx.media3.database.StandaloneDatabaseProvider(appContext.applicationContext)
+                    androidx.media3.datasource.cache.SimpleCache(cacheDir, evictor, dbProvider)
+                }.getOrNull()?.also { movieLookaheadCache = it }
+            }
+        }
     }
 }

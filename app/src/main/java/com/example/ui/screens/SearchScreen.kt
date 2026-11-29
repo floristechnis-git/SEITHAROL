@@ -51,7 +51,7 @@ import com.seitharol.data.resolver.YtmArtistPreview
 import com.seitharol.data.resolver.YtmCollectionSummary
 
 enum class SearchTab(val label: String) {
-    TOP("All"),
+    TOP("Songs"),
     SONGS("Songs"),
     ARTISTS("Artists"),
     PLAYLISTS("Playlists"),
@@ -227,6 +227,7 @@ fun SearchScreen(
     onNavigateToArtist: (String) -> Unit,
     onNavigateToHome: () -> Unit = {},
     onOpenDiscover: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     onOpenMovieDetail: (Track) -> Unit = {},
     onPlayTrackAndMaximize: (Track) -> Unit = { viewModel.playTrack(it) },
     modifier: Modifier = Modifier
@@ -275,17 +276,46 @@ fun SearchScreen(
     val appPreferences = remember { com.example.data.AppPreferences(context) }
     val recentSearches by appPreferences.recentSearches.collectAsState()
 
+    val voiceSearchLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                textFieldValue = androidx.compose.ui.text.input.TextFieldValue(
+                    spoken,
+                    androidx.compose.ui.text.TextRange(spoken.length)
+                )
+                viewModel.setQueryImmediately(spoken)
+                if (currentProvider != com.example.ui.ProviderFilter.MOVIES) {
+                    appPreferences.addRecentSearch(spoken)
+                }
+            }
+        }
+    }
+
     // Preserve natural provider search order without manual song reordering
     val displayedTracks = remember(searchResults, query, currentProvider, personalizedTracks, trendingHits, historyTracks, downloadedTracks) {
         when {
             currentProvider == com.example.ui.ProviderFilter.LOCAL -> searchResults.distinctBy { it.id }
             currentProvider == com.example.ui.ProviderFilter.YOUTUBE -> searchResults.distinctBy { it.id }
             currentProvider == com.example.ui.ProviderFilter.MOVIES -> searchResults.distinctBy { it.id }
-            query.isNotBlank() -> searchResults.filterNot { it.isVideoTrack }.distinctBy { it.id }
+            query.isNotBlank() -> searchResults.filterNot { it.isVideoTrack || it.isLocalOnlyTrack }.distinctBy { it.id }
             else -> {
                 (personalizedTracks + trendingHits + historyTracks)
                     .filterNot {
-                        it.isVideoTrack || it.id.startsWith("RD") || it.id.startsWith("VL") || it.id.startsWith("PL")
+                        it.isVideoTrack ||
+                            it.isLocalOnlyTrack ||
+                            it.id.startsWith("vidfile_") ||
+                            it.id.startsWith("local_") ||
+                            it.id.startsWith("file_") ||
+                            it.id.startsWith("RD") ||
+                            it.id.startsWith("VL") ||
+                            it.id.startsWith("PL")
                     }
                     .distinctBy { it.id }
                     .take(10)
@@ -494,7 +524,7 @@ fun SearchScreen(
                                             com.example.ui.ProviderFilter.YOUTUBE -> "Search YouTube videos, live sets, music..."
                                             com.example.ui.ProviderFilter.MOVIES -> "Search movies to stream raw..."
                                             com.example.ui.ProviderFilter.MUSIC -> "Search YouTube Music songs, artists..."
-                                            else -> "Search songs, official artists, albums..."
+                                            else -> "Search songs, videos, artists, movies..."
                                         },
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                         fontSize = 15.sp,
@@ -531,6 +561,44 @@ fun SearchScreen(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                val speechIntent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(
+                                        android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                                    )
+                                    putExtra(
+                                        android.speech.RecognizerIntent.EXTRA_LANGUAGE,
+                                        java.util.Locale.getDefault()
+                                    )
+                                    putExtra(
+                                        android.speech.RecognizerIntent.EXTRA_PROMPT,
+                                        "Speak song, video, artist, or movie..."
+                                    )
+                                }
+                                runCatching {
+                                    voiceSearchLauncher.launch(speechIntent)
+                                }.onFailure {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Voice dictation unavailable on this device",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("search_mic_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Voice search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -617,7 +685,7 @@ fun SearchScreen(
                             },
                             label = {
                                 Text(
-                                    text = provider.label,
+                                    text = if (provider == com.example.ui.ProviderFilter.ALL) "Songs" else provider.label,
                                     fontSize = 13.sp,
                                     fontFamily = OutfitFontFamily,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -821,14 +889,15 @@ fun SearchScreen(
                 }
             }
 
-            // Filter Pills: "All", "Songs", "Artists", "Playlists", "Albums"
+            // Category Pills: "Songs", "Artists", "Playlists", "Albums"
             item {
+                val visibleTabs = remember { listOf(SearchTab.TOP, SearchTab.ARTISTS, SearchTab.PLAYLISTS, SearchTab.ALBUMS) }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(bottom = 12.dp)
                 ) {
-                    items(SearchTab.values()) { tab ->
+                    items(visibleTabs) { tab ->
                         val isSelected = selectedTab == tab
                         Surface(
                             modifier = Modifier
@@ -855,8 +924,8 @@ fun SearchScreen(
                 }
             }
 
-            // Discover Entry Card
-            if (currentProvider != com.example.ui.ProviderFilter.LOCAL && currentProvider != com.example.ui.ProviderFilter.MOVIES) {
+            // Discover & Downloads Quick Cards (visible before any search, hidden during search results)
+            if (query.isBlank() && currentProvider != com.example.ui.ProviderFilter.LOCAL && currentProvider != com.example.ui.ProviderFilter.MOVIES) {
                 item {
                     com.seitharol.ui.search.DiscoverEntryCard(
                         onOpenDiscover = {
@@ -864,6 +933,59 @@ fun SearchScreen(
                             onOpenDiscover()
                         }
                     )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                dismissSearchKeyboard()
+                                onOpenDownloads()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = "Downloads",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Downloads & Offline",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Saved offline audio & MP4 videos",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1278,20 +1400,37 @@ fun SearchScreen(
                         if (selectedTab == SearchTab.TOP || selectedTab == SearchTab.SONGS || selectedTab == SearchTab.ALBUMS) {
                             val hasActiveSearchQuery = query.trim().length >= 2
                             val showHeader = displayedTracks.isNotEmpty() || (hasActiveSearchQuery && hasCompletedOnlineSearch)
+                            val videoGridCols = com.seitharol.ui.components.adaptiveGridColumnCount(isVideo = true)
+                            val trackGridCols = if (displayedTracks.any { it.isVideoTrack }) {
+                                videoGridCols
+                            } else if (com.seitharol.ui.components.isTabletWindow()) {
+                                2
+                            } else {
+                                1
+                            }
+                            val tabletHorizPad = com.seitharol.ui.components.adaptiveContentHorizontalPadding()
+                            val dismissAndOpenTrack: (Track) -> Unit = { selectedTrack ->
+                                dismissSearchKeyboard()
+                                if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(selectedTrack)) {
+                                    onOpenMovieDetail(selectedTrack)
+                                } else {
+                                    onPlayTrackAndMaximize(selectedTrack)
+                                }
+                            }
                             if (showHeader) {
                                 item(key = "header_songs") {
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                                            .padding(horizontal = tabletHorizPad, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = when {
                                                 currentProvider == com.example.ui.ProviderFilter.MOVIES -> "Movies & TV Series"
-                                                query.isBlank() -> "Recommended Songs"
+                                                query.isBlank() -> "Recommended Picks"
                                                 currentProvider == com.example.ui.ProviderFilter.YOUTUBE -> "YouTube Videos & Audio"
                                                 else -> "Songs"
                                             },
@@ -1327,7 +1466,7 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Text(
                                             text = "Suggested Movies & Series",
@@ -1335,35 +1474,55 @@ fun SearchScreen(
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 16.sp,
                                             color = SeitharolDark,
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                                            modifier = Modifier.padding(horizontal = tabletHorizPad, vertical = 4.dp)
                                         )
                                         if (isLoadingMovieSug && suggestedMovies.isEmpty()) {
                                             LinearProgressIndicator(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp)
+                                                    .padding(horizontal = tabletHorizPad)
                                                     .height(2.dp)
                                                     .clip(RoundedCornerShape(1.dp)),
                                                 color = MaterialTheme.colorScheme.primary,
                                                 trackColor = MaterialTheme.colorScheme.surfaceVariant
                                             )
                                         } else {
-                                            suggestedMovies.forEach { movieTrack ->
-                                                TrackCard(
-                                                    track = movieTrack,
-                                                    isPlaying = playerState.currentTrack?.id == movieTrack.id,
-                                                    subtitleText = movieTrack.artist,
-                                                    onTrackClick = {
-                                                        dismissSearchKeyboard()
-                                                        onOpenMovieDetail(movieTrack)
-                                                    },
-                                                    onLikeClick = { viewModel.toggleLike(movieTrack) },
-                                                    onDownloadClick = { tier -> viewModel.startDownload(movieTrack, tier) },
-                                                    onPlayNextClick = { viewModel.playNext(movieTrack) },
-                                                    onAddToQueueClick = { viewModel.addToQueue(movieTrack) },
-                                                    onAddToPlaylistClick = { trackToAddToPlaylist = movieTrack },
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
+                                            suggestedMovies.chunked(videoGridCols).forEach { rowMovies ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .then(
+                                                            if (videoGridCols > 1) Modifier.padding(horizontal = tabletHorizPad)
+                                                            else Modifier
+                                                        ),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    rowMovies.forEach { movieTrack ->
+                                                        SearchResultTrackCard(
+                                                            track = movieTrack,
+                                                            isPlaying = playerState.currentTrack?.id == movieTrack.id,
+                                                            isHighlightedOfficial = false,
+                                                            onTrackClick = { dismissAndOpenTrack(movieTrack) },
+                                                            onLikeClick = { dismissSearchKeyboard(); viewModel.toggleLike(movieTrack) },
+                                                            onDownloadClick = { tier -> dismissSearchKeyboard(); viewModel.startDownload(movieTrack, tier) },
+                                                            onPlayNextClick = { dismissSearchKeyboard(); viewModel.playNext(movieTrack) },
+                                                            onAddToQueueClick = { dismissSearchKeyboard(); viewModel.addToQueue(movieTrack) },
+                                                            onStartRadioClick = { dismissSearchKeyboard(); viewModel.startRadioMix(movieTrack) },
+                                                            onAddToPlaylistClick = { dismissSearchKeyboard(); trackToAddToPlaylist = movieTrack },
+                                                            onGoToArtistClick = { creatorName ->
+                                                                dismissSearchKeyboard()
+                                                                viewModel.navigateToArtist(creatorName, isChannel = movieTrack.isVideoTrack)
+                                                            },
+                                                            onRemoveDownloadClick = { viewModel.removeDownload(movieTrack.id) },
+                                                            modifier = if (videoGridCols > 1) Modifier.weight(1f) else Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                    if (videoGridCols > 1) {
+                                                        repeat(videoGridCols - rowMovies.size) {
+                                                            Spacer(modifier = Modifier.weight(1f))
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1379,8 +1538,8 @@ fun SearchScreen(
                                         ) {
                                             Text(
                                                 text = if (currentProvider == com.example.ui.ProviderFilter.LOCAL) {
-                                                    if (query.isBlank()) "No downloaded songs on this device yet."
-                                                    else "No downloaded songs match \"$query\""
+                                                    if (query.isBlank()) "No offline media on this device yet."
+                                                    else "No offline media matches \"$query\""
                                                 } else {
                                                     "No results found for \"$query\""
                                                 },
@@ -1393,47 +1552,66 @@ fun SearchScreen(
                                 }
                             }
 
-                            items(displayedTracks, key = { "search_item_${it.id}" }) { track ->
-                                val isVideo = track.isVideoTrack
-                                val isMostViewedOfficial = query.isNotBlank() && track.id == mostViewedOfficialTrackId
-                                TrackCard(
-                                    track = track,
-                                    isPlaying = playerState.currentTrack?.id == track.id,
-                                    isHighlightedOfficial = isMostViewedOfficial,
-                                    subtitleText = when {
-                                        com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track) -> track.artist
-                                        isVideo -> "${track.artist} • MP4 Video • ${track.durationFormatted}"
-                                        else -> null
-                                    },
-                                    onTrackClick = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        if (com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track)) {
-                                            onOpenMovieDetail(track)
-                                        } else {
-                                            onPlayTrackAndMaximize(track)
+                            if (trackGridCols > 1) {
+                                items(displayedTracks.chunked(trackGridCols), key = { row -> "search_row_${row.first().id}" }) { rowTracks ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = tabletHorizPad, vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        rowTracks.forEach { track ->
+                                            val isMostViewedOfficial = query.isNotBlank() && track.id == mostViewedOfficialTrackId
+                                            SearchResultTrackCard(
+                                                track = track,
+                                                isPlaying = playerState.currentTrack?.id == track.id,
+                                                isHighlightedOfficial = isMostViewedOfficial,
+                                                onTrackClick = { dismissAndOpenTrack(track) },
+                                                onLikeClick = { dismissSearchKeyboard(); viewModel.toggleLike(track) },
+                                                onDownloadClick = { tier -> dismissSearchKeyboard(); viewModel.startDownload(track, tier) },
+                                                onPlayNextClick = { dismissSearchKeyboard(); viewModel.playNext(track) },
+                                                onAddToQueueClick = { dismissSearchKeyboard(); viewModel.addToQueue(track) },
+                                                onStartRadioClick = { dismissSearchKeyboard(); viewModel.startRadioMix(track) },
+                                                onAddToPlaylistClick = { dismissSearchKeyboard(); trackToAddToPlaylist = track },
+                                                onGoToArtistClick = { creatorName ->
+                                                    dismissSearchKeyboard()
+                                                    viewModel.navigateToArtist(creatorName, isChannel = track.isVideoTrack)
+                                                },
+                                                onRemoveDownloadClick = { viewModel.removeDownload(track.id) },
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
-                                    },
-                                    onLikeClick = { dismissSearchKeyboard(); viewModel.toggleLike(track) },
-                                    onDownloadClick = { tier: DownloadTier ->
-                                        dismissSearchKeyboard()
-                                        viewModel.startDownload(track, tier)
-                                    },
-                                    onPlayNextClick = { dismissSearchKeyboard(); viewModel.playNext(track) },
-                                    onAddToQueueClick = { dismissSearchKeyboard(); viewModel.addToQueue(track) },
-                                    onStartRadioClick = { dismissSearchKeyboard(); viewModel.startRadioMix(track) },
-                                    onAddToPlaylistClick = { dismissSearchKeyboard(); trackToAddToPlaylist = track },
-                                    onGoToArtistClick = { creatorName ->
-                                        dismissSearchKeyboard()
-                                        viewModel.navigateToArtist(creatorName, isChannel = isVideo)
-                                    },
-                                    onRemoveDownloadClick = { viewModel.removeDownload(track.id) },
-                                    modifier = if (isVideo) {
-                                        Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                                    } else {
-                                        Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                                        repeat(trackGridCols - rowTracks.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
-                                )
+                                }
+                            } else {
+                                items(displayedTracks, key = { "search_item_${it.id}" }) { track ->
+                                    val isMostViewedOfficial = query.isNotBlank() && track.id == mostViewedOfficialTrackId
+                                    SearchResultTrackCard(
+                                        track = track,
+                                        isPlaying = playerState.currentTrack?.id == track.id,
+                                        isHighlightedOfficial = isMostViewedOfficial,
+                                        onTrackClick = { dismissAndOpenTrack(track) },
+                                        onLikeClick = { dismissSearchKeyboard(); viewModel.toggleLike(track) },
+                                        onDownloadClick = { tier -> dismissSearchKeyboard(); viewModel.startDownload(track, tier) },
+                                        onPlayNextClick = { dismissSearchKeyboard(); viewModel.playNext(track) },
+                                        onAddToQueueClick = { dismissSearchKeyboard(); viewModel.addToQueue(track) },
+                                        onStartRadioClick = { dismissSearchKeyboard(); viewModel.startRadioMix(track) },
+                                        onAddToPlaylistClick = { dismissSearchKeyboard(); trackToAddToPlaylist = track },
+                                        onGoToArtistClick = { creatorName ->
+                                            dismissSearchKeyboard()
+                                            viewModel.navigateToArtist(creatorName, isChannel = track.isVideoTrack)
+                                        },
+                                        onRemoveDownloadClick = { viewModel.removeDownload(track.id) },
+                                        modifier = if (track.isVideoTrack) {
+                                            Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                        } else {
+                                            Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1529,4 +1707,43 @@ fun SearchArtistAvatar(
             )
         }
     }
+}
+
+@Composable
+private fun SearchResultTrackCard(
+    track: Track,
+    isPlaying: Boolean,
+    isHighlightedOfficial: Boolean,
+    onTrackClick: () -> Unit,
+    onLikeClick: () -> Unit,
+    onDownloadClick: (DownloadTier) -> Unit,
+    onPlayNextClick: () -> Unit,
+    onAddToQueueClick: () -> Unit,
+    onStartRadioClick: () -> Unit,
+    onAddToPlaylistClick: () -> Unit,
+    onGoToArtistClick: (String) -> Unit,
+    onRemoveDownloadClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isVideo = track.isVideoTrack
+    TrackCard(
+        track = track,
+        isPlaying = isPlaying,
+        isHighlightedOfficial = isHighlightedOfficial,
+        subtitleText = when {
+            com.seitharol.data.resolver.VidLinkRawMovieStreamer.isMovieTrack(track) -> track.artist
+            isVideo -> "${track.artist} • ${track.durationFormatted}"
+            else -> null
+        },
+        onTrackClick = onTrackClick,
+        onLikeClick = onLikeClick,
+        onDownloadClick = onDownloadClick,
+        onPlayNextClick = onPlayNextClick,
+        onAddToQueueClick = onAddToQueueClick,
+        onStartRadioClick = onStartRadioClick,
+        onAddToPlaylistClick = onAddToPlaylistClick,
+        onGoToArtistClick = onGoToArtistClick,
+        onRemoveDownloadClick = onRemoveDownloadClick,
+        modifier = modifier
+    )
 }

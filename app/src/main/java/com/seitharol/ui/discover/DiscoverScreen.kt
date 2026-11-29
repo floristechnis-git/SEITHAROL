@@ -275,7 +275,7 @@ fun DiscoverScreen(
                     SearchMagnifierSvgIcon(tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Search songs & download...",
+                        text = "Search music & videos to download...",
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -305,6 +305,23 @@ fun DiscoverScreen(
                 audioPlayerManager = audioPlayerManager,
                 personalizedRecommendations = activeFeed.toList(),
                 onSearch = onSearchPreviewTracks,
+                onSelectForPreview = { selectedTrack ->
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    isInDiscoverSearchOpen = false
+                    val existingIdx = activeFeed.indexOfFirst { it.sourceId == selectedTrack.sourceId }
+                    val targetIdx = if (existingIdx >= 0) {
+                        existingIdx
+                    } else {
+                        val insertAt = if (activeFeed.isEmpty()) 0 else (pagerState.currentPage + 1).coerceIn(0, activeFeed.size)
+                        activeFeed.add(insertAt, selectedTrack)
+                        insertAt
+                    }
+                    scope.launch {
+                        runCatching { pagerState.scrollToPage(targetIdx) }
+                        audioPlayerManager.playPreview(selectedTrack)
+                    }
+                },
                 onOpenDownloadPicker = { selectedTrack ->
                     focusManager.clearFocus(force = true)
                     keyboardController?.hide()

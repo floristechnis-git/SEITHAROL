@@ -400,8 +400,8 @@ fun HomeScreen(
             list.add(
                 HomeMediaItem(
                     id = "liked_songs",
-                    title = "Liked Songs",
-                    subtitle = "${likedTracks.size} songs",
+                    title = "Liked Media",
+                    subtitle = "${likedTracks.size} saved",
                     thumbnailUrl = likedTracks.first().artUrl,
                     isAlbumOrPlaylist = true
                 )
@@ -563,7 +563,7 @@ fun HomeScreen(
         ) {
             val density = androidx.compose.ui.platform.LocalDensity.current
             val textMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
-            val isTabletExpanded = false
+            val isTabletExpanded = maxWidth >= 600.dp
             val availableWidthPx = with(density) { (maxWidth - 16.dp).coerceAtLeast(120.dp).toPx() }
             val baseStyle = androidx.compose.ui.text.TextStyle(
                 fontFamily = SyneFontFamily,
@@ -664,7 +664,9 @@ fun HomeScreen(
         LazyColumn(
             state = homeListState,
             modifier = Modifier
+                .widthIn(max = 1080.dp)
                 .fillMaxSize()
+                .align(Alignment.TopCenter)
                 .statusBarsPadding(),
             contentPadding = PaddingValues(bottom = 0.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -772,7 +774,7 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = if (isOfflineMode) "Search your downloaded offline songs..." else "Search songs, artists, albums, or mixes...",
+                                        text = if (isOfflineMode) "Search offline audio, videos & downloads..." else "Search music, videos, movies & artists...",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                         fontSize = 14.sp,
                                         fontFamily = OutfitFontFamily,
@@ -1000,7 +1002,7 @@ fun HomeScreen(
                                     modifier = Modifier.size(44.dp)
                                 )
                                 Text(
-                                    text = "No offline songs downloaded yet",
+                                    text = "No offline media downloaded yet",
                                     color = MaterialTheme.colorScheme.onBackground,
                                     fontFamily = SyneFontFamily,
                                     fontWeight = FontWeight.SemiBold,
@@ -1106,8 +1108,8 @@ fun HomeScreen(
 
                 if (trendingItems.isNotEmpty()) {
                     item {
-                        val shelfTitle = if (isOfflineMode) "Offline Library Tracks" else "Trending & Top Songs"
-                        val shelfSubtitle = if (isOfflineMode) "Ready for zero-data playback" else "Start a radio or swipe through top tracks"
+                        val shelfTitle = if (isOfflineMode) "Offline Library Media" else "Trending & Top Picks"
+                        val shelfSubtitle = if (isOfflineMode) "Ready for zero-data playback" else "Start a radio or swipe through top tracks & mixes"
                         TrendingSongsHorizontalShelf(
                             tracks = trendingItems,
                             title = shelfTitle,
@@ -1712,7 +1714,7 @@ fun DeveloperWelcomePopupModal(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Welcome $userName, I'm Yumkhaibam Johnson Singh. I dedicated 71 days to developing this app for you. My hope is to provide an ad-free and limitless experience, serving as a supportive background companion for your work and an emotional stabilizer for those with broken hearts.",
+                            text = "Welcome $userName, I'm Yumkhaibam Johnson Singh. I dedicated 129 days to building this ad-free, privacy-first app for music, videos, movies, and local media — serving as a supportive background companion for your work and everyday life.",
                             fontFamily = OutfitFontFamily,
                             fontWeight = FontWeight.Normal,
                             fontSize = 14.5.sp,

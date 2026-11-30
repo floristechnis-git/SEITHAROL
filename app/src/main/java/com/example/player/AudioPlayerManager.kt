@@ -91,7 +91,8 @@ data class PlayerState(
     val isEnded: Boolean = false,
     val isCaptionsEnabled: Boolean = false,
     val activeCaptionText: String = "",
-    val hasEmbeddedCaptions: Boolean = false
+    val hasEmbeddedCaptions: Boolean = false,
+    val volumeHudTriggerTick: Long = 0L
 )
 
 /**
@@ -152,6 +153,14 @@ class AudioPlayerManager(
     private var activeSponsorSegments: List<SponsorSegment> = emptyList()
     private var positionJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var duckRestoreJob: Job? = null
+    private var transientResumeJob: Job? = null
+    @Volatile
+    private var pausedByFocusLoss: Boolean = false
+    @Volatile
+    private var lastWatchdogPosMs: Long = -1L
+    @Volatile
+    private var stagnantPlayingTicks: Int = 0
     @Volatile
     private var sleepTimerRemMs: Long = 0L
     @Volatile
@@ -251,6 +260,7 @@ class AudioPlayerManager(
     private fun pauseForInterruption(resumeWhenEnded: Boolean) {
         if (exoPlayer?.isPlaying == true || _state.value.isPlaying || _state.value.isBuffering) {
             wasPlayingBeforeCall = resumeWhenEnded
+            pausedByFocusLoss = resumeWhenEnded
             userRequestedPlay = false
             runCatching {
                 exoPlayer?.playWhenReady = false
@@ -262,6 +272,13 @@ class AudioPlayerManager(
             persistCurrentPlaybackState()
         } else if (!resumeWhenEnded) {
             wasPlayingBeforeCall = false
+            pausedByFocusLoss = false
+        }
+    }
+
+    private fun restoreNormalPlayerVolume() {
+        runCatching {
+            exoPlayer?.volume = if (_state.value.isMuted) 0f else 1.0f
         }
     }
 
@@ -275,7 +292,9 @@ class AudioPlayerManager(
             } else if (state == TelephonyManager.EXTRA_STATE_IDLE) {
                 if (wasPlayingBeforeCall && !isPhoneCallActive()) {
                     wasPlayingBeforeCall = false
+                    pausedByFocusLoss = false
                     userRequestedPlay = true
+                    requestAudioFocus()
                     exoPlayer?.playWhenReady = true
                     exoPlayer?.play()
                 }
@@ -287,44 +306,103 @@ class AudioPlayerManager(
         val alwaysPlay = isAlwaysPlayEnabled()
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
-                exoPlayer?.volume = if (_state.value.isMuted) 0f else 1.0f
-                if (wasPlayingBeforeCall && !isPhoneCallActive()) {
+                duckRestoreJob?.cancel()
+                transientResumeJob?.cancel()
+                restoreNormalPlayerVolume()
+                if ((wasPlayingBeforeCall || pausedByFocusLoss) && !isPhoneCallActive()) {
                     wasPlayingBeforeCall = false
+                    pausedByFocusLoss = false
                     userRequestedPlay = true
                     exoPlayer?.playWhenReady = true
                     exoPlayer?.play()
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // Fired by normal phone calls, WhatsApp/Zoom/Meet/Telegram conference calls, voice notes, and alarms.
-                // When Always Play is OFF (default), pause immediately and resume when the call/interruption ends.
-                // When Always Play is ON, keep playing through calls, voice chats, and games.
-                if (!alwaysPlay) {
+                duckRestoreJob?.cancel()
+                if (alwaysPlay) {
+                    restoreNormalPlayerVolume()
+                } else if (isPhoneCallActive()) {
                     pauseForInterruption(resumeWhenEnded = true)
                 } else {
-                    exoPlayer?.volume = if (_state.value.isMuted) 0f else 1.0f
+                    // Brief transient notification/app-switch grab (e.g. WhatsApp ping or camera chime):
+                    // Pause smoothly and auto-recover once transient audio stops if OEM drops AUDIOFOCUS_GAIN.
+                    pauseForInterruption(resumeWhenEnded = true)
+                    transientResumeJob?.cancel()
+                    transientResumeJob = coroutineScope.launch {
+                        delay(1100L)
+                        var checks = 0
+                        while (isActive && pausedByFocusLoss && checks < 5) {
+                            val busyWithOtherAudio = runCatching {
+                                isPhoneCallActive() || (audioManager?.isMusicActive == true && exoPlayer?.isPlaying != true)
+                            }.getOrDefault(false)
+                            if (!busyWithOtherAudio) {
+                                wasPlayingBeforeCall = false
+                                pausedByFocusLoss = false
+                                userRequestedPlay = true
+                                requestAudioFocus()
+                                restoreNormalPlayerVolume()
+                                exoPlayer?.playWhenReady = true
+                                exoPlayer?.play()
+                                break
+                            }
+                            checks++
+                            delay(900L)
+                        }
+                    }
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
-                // Fired when another media/video player starts OR when a long call takes audio focus.
-                // When Always Play is OFF (default), always pause immediately.
-                // When Always Play is ON, keep playing if it's a phone/VoIP call, and ONLY pause when another video/media player starts!
+                duckRestoreJob?.cancel()
                 val inCall = isPhoneCallActive()
+                val otherMediaActuallyPlaying = runCatching {
+                    audioManager?.isMusicActive == true && exoPlayer?.isPlaying != true
+                }.getOrDefault(false)
                 if (!alwaysPlay) {
-                    pauseForInterruption(resumeWhenEnded = inCall)
-                } else if (!inCall) {
+                    if (inCall || otherMediaActuallyPlaying) {
+                        pauseForInterruption(resumeWhenEnded = inCall)
+                    } else {
+                        // Guard against background OEM/messaging apps briefly grabbing focus without playing audio:
+                        // Hold gently and re-check in 450ms before shutting down playback.
+                        transientResumeJob?.cancel()
+                        transientResumeJob = coroutineScope.launch {
+                            delay(450L)
+                            val stillActiveOther = runCatching {
+                                isPhoneCallActive() || (audioManager?.isMusicActive == true && exoPlayer?.isPlaying != true)
+                            }.getOrDefault(false)
+                            if (stillActiveOther) {
+                                pauseForInterruption(resumeWhenEnded = isPhoneCallActive())
+                            } else if (userRequestedPlay && !isPhoneCallActive()) {
+                                requestAudioFocus()
+                                restoreNormalPlayerVolume()
+                                if (exoPlayer?.isPlaying != true && exoPlayer?.playbackState == Player.STATE_READY) {
+                                    exoPlayer?.playWhenReady = true
+                                    exoPlayer?.play()
+                                }
+                            }
+                        }
+                    }
+                } else if (!inCall && otherMediaActuallyPlaying) {
                     pauseForInterruption(resumeWhenEnded = false)
                 } else {
-                    exoPlayer?.volume = if (_state.value.isMuted) 0f else 1.0f
+                    restoreNormalPlayerVolume()
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 if (!alwaysPlay && isPhoneCallActive()) {
                     pauseForInterruption(resumeWhenEnded = true)
                 } else if (alwaysPlay) {
-                    exoPlayer?.volume = if (_state.value.isMuted) 0f else 1.0f
+                    restoreNormalPlayerVolume()
                 } else {
-                    exoPlayer?.volume = if (_state.value.isMuted) 0f else 0.3f
+                    exoPlayer?.volume = if (_state.value.isMuted) 0f else 0.35f
+                    // Many OEM ROMs fail to fire AUDIOFOCUS_GAIN after WhatsApp notification chimes finish;
+                    // automatically restore full volume cleanly after 1.4s so volume never gets stuck ducked.
+                    duckRestoreJob?.cancel()
+                    duckRestoreJob = coroutineScope.launch {
+                        delay(1400L)
+                        if (!isPhoneCallActive() && userRequestedPlay) {
+                            restoreNormalPlayerVolume()
+                        }
+                    }
                 }
             }
         }
@@ -828,7 +906,6 @@ class AudioPlayerManager(
                 exoPlayer?.stop()
                 exoPlayer?.clearMediaItems()
             }
-            _skipEvent.emit("Short clip rejected. Trying another full-length source...")
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     resolveStreamForTrack(
@@ -950,7 +1027,7 @@ class AudioPlayerManager(
             }
             val dataSourceFactory = DefaultDataSource.Factory(context, resolvingFactory)
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 4))
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6))
             exoMediaSourceFactory = mediaSourceFactory
 
             // Standard streaming buffer window (20s-60s ahead, 60s back-buffer) for responsive HTTP Range
@@ -973,7 +1050,7 @@ class AudioPlayerManager(
                 .setLoadControl(loadControl)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                         .setUsage(C.USAGE_MEDIA)
                         .setAllowedCapturePolicy(C.ALLOW_CAPTURE_BY_ALL)
                         .build(),
@@ -2929,6 +3006,10 @@ class AudioPlayerManager(
 
     fun pause() {
         userRequestedPlay = false
+        pausedByFocusLoss = false
+        wasPlayingBeforeCall = false
+        transientResumeJob?.cancel()
+        duckRestoreJob?.cancel()
         seekBufferingDebounceJob?.cancel()
         bufferingWatchdogJob?.cancel()
         isRetryingOrLoading = false
@@ -3487,12 +3568,26 @@ class AudioPlayerManager(
 
     fun setEqualizerPreset(preset: EqualizerPreset) = setPreset(preset)
 
+    fun notifyVolumeAdjusted() {
+        _state.value = _state.value.copy(volumeHudTriggerTick = System.currentTimeMillis())
+    }
+
     fun setLoudnessGain(gainDb: Float) {
-        _state.value = _state.value.copy(loudnessGainDb = gainDb)
-        val persisted = settingsManager.state.value
-        if (loudnessEnhancer == null && gainDb != 0f && boundAudioSessionId > 0) {
-            loudnessEnhancer = runCatching { LoudnessEnhancer(boundAudioSessionId) }.getOrNull()
+        val clampedGain = gainDb.coerceIn(0f, 24f)
+        _state.value = _state.value.copy(
+            loudnessGainDb = clampedGain,
+            volumeHudTriggerTick = System.currentTimeMillis()
+        )
+        val sessionId = boundAudioSessionId.takeIf { it > 0 && it != C.AUDIO_SESSION_ID_UNSET }
+            ?: exoPlayer?.audioSessionId?.takeIf { it > 0 && it != C.AUDIO_SESSION_ID_UNSET }
+            ?: 0
+        if (sessionId > 0) {
+            boundAudioSessionId = sessionId
+            if (loudnessEnhancer == null && clampedGain > 0f) {
+                loudnessEnhancer = runCatching { LoudnessEnhancer(sessionId) }.getOrNull()
+            }
         }
+        val persisted = settingsManager.state.value
         applyPersistedEqualizerAndEffects(persisted.eqEnabled, persisted.eqBandsDb, persisted.audioNormalization)
     }
 
@@ -4311,7 +4406,27 @@ class AudioPlayerManager(
                 val loadedMediaId = player.currentMediaItem?.mediaId
                 val now = System.currentTimeMillis()
                 val livePos = (player.currentPosition.takeIf { it > 0L } ?: s.currentPositionMs).coerceAtLeast(0L)
-                if (player.playbackState == Player.STATE_READY && !player.isPlaying && loadedMediaId == current.id) {
+                if (player.playbackState == Player.STATE_READY && player.isPlaying && loadedMediaId == current.id) {
+                    if (livePos > 500L && livePos == lastWatchdogPosMs) {
+                        stagnantPlayingTicks++
+                        if (stagnantPlayingTicks >= 3 && !current.isLocalOnlyTrack && stallRecoveryCount < 4) {
+                            stagnantPlayingTicks = 0
+                            stallRecoveryCount++
+                            val useFallback = stallRecoveryCount >= 2 && !(s.isVideoMode || current.isVideoTrack)
+                            Log.w(TAG, "Watchdog detected mid-play background freeze at ${livePos}ms for '${current.title}', recovering (attempt $stallRecoveryCount)")
+                            resolverEngine.invalidateTrack(current.id)
+                            loadAndPlayCurrent(
+                                resumePositionMs = livePos,
+                                forceRefresh = true,
+                                preferNonYoutubeFallback = useFallback
+                            )
+                        }
+                    } else {
+                        stagnantPlayingTicks = 0
+                        lastWatchdogPosMs = livePos
+                    }
+                } else if (player.playbackState == Player.STATE_READY && !player.isPlaying && loadedMediaId == current.id) {
+                    stagnantPlayingTicks = 0
                     requestAudioFocus()
                     player.playWhenReady = true
                     player.play()
@@ -4321,13 +4436,14 @@ class AudioPlayerManager(
                     loadTrackJob?.isActive != true &&
                     retryJob?.isActive != true
                 ) {
-                    if (stallRecoveryCount >= 2) {
+                    stagnantPlayingTicks = 0
+                    if (stallRecoveryCount >= 4) {
                         userRequestedPlay = false
                         stallRecoveryCount = 0
                         _state.value = s.copy(isPlaying = false, isBuffering = false)
                         persistCurrentPlaybackState()
                     } else {
-                        val useFallback = stallRecoveryCount >= 1 && !(s.isVideoMode || current.isVideoTrack)
+                        val useFallback = stallRecoveryCount >= 2 && !(s.isVideoMode || current.isVideoTrack)
                         stallRecoveryCount++
                         loadAndPlayCurrent(
                             resumePositionMs = livePos,
@@ -4342,14 +4458,14 @@ class AudioPlayerManager(
                     retryJob?.isActive != true &&
                     bufferingWatchdogJob?.isActive != true
                 ) {
+                    stagnantPlayingTicks = 0
                     val isVid = s.isVideoMode || current.isVideoTrack
-                    val stallLimitMs = if (isVid) 15_000L else 10_000L
+                    val stallLimitMs = if (isVid) 14_000L else 8_000L
                     if (bufferingStartedAtMs == 0L) {
                         bufferingStartedAtMs = now
                     } else if (now - bufferingStartedAtMs > stallLimitMs && (!isVid || !s.isVideoFrameRendered)) {
                         bufferingStartedAtMs = now
-                        if (stallRecoveryCount >= 2) {
-                            // Stop infinite background loading after 2 recovery attempts
+                        if (stallRecoveryCount >= 4) {
                             stallRecoveryCount = 0
                             val hasNextTrack = !s.isSingleTrackPlayback && s.currentIndex < s.queue.lastIndex
                             if (hasNextTrack && com.example.util.ErrorFormatter.isOnline(context)) {
@@ -4370,8 +4486,11 @@ class AudioPlayerManager(
                             )
                         }
                     }
+                } else {
+                    stagnantPlayingTicks = 0
                 }
             } else {
+                stagnantPlayingTicks = 0
                 if (s.isPlaying || s.isBuffering) {
                     _state.value = s.copy(isPlaying = false, isBuffering = false)
                 }

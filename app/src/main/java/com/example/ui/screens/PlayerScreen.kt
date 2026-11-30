@@ -1091,26 +1091,28 @@ fun PlayerScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Image,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = if (isVideoTrack) "Show Video" else "Show Artwork",
+                                text = if (isVideoTrack) "Video" else "Artwork",
                                 fontFamily = SyneFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1120,8 +1122,8 @@ fun PlayerScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Edit,
@@ -1133,7 +1135,9 @@ fun PlayerScreen(
                                     text = "Edit",
                                     fontFamily = SyneFontFamily,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -1149,18 +1153,20 @@ fun PlayerScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 FullscreenExpandSvgIcon(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "Fullscreen",
+                                    text = "Expand",
                                     fontFamily = SyneFontFamily,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -1940,6 +1946,10 @@ fun PlayerScreen(
             },
             playbackSpeed = playerState.playbackSpeed,
             onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
+            loudnessGainDb = playerState.loudnessGainDb,
+            isMuted = playerState.isMuted,
+            onToggleMute = { viewModel.toggleMute() },
+            onSelectLoudnessGain = { gainDb -> viewModel.setLoudnessGain(gainDb) },
             onDismiss = { showAudioAdjustSheet = false }
         )
     }
@@ -1974,6 +1984,7 @@ fun PlayerScreen(
         ExpandedLyricsModal(
             viewModel = viewModel,
             playerState = playerState,
+            onEditLyrics = { showMediaInfoEditor = true },
             onDismiss = { showExpandedLyrics = false }
         )
     }
@@ -2999,18 +3010,6 @@ fun SeitharolRawVideoSurface(
                     }
 
                     if (showOverlayControls) {
-                        // Top Volume HUD + 1x/2x/3x speed strip on inline video frame
-                        com.seitharol.ui.components.SeitharolVideoVolumeAndSpeedHud(
-                            playbackSpeed = playerState.playbackSpeed,
-                            isMuted = playerState.isMuted,
-                            onToggleMute = { viewModel.toggleMute() },
-                            onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .fillMaxWidth(0.68f)
-                                .padding(start = 8.dp, top = 6.dp)
-                        )
-
                         // Top-Right Quick Actions: Autoplay, In-App CC, Mute, PiP (no Lock control in non-fullscreen frame)
                         Row(
                             modifier = Modifier
@@ -3711,17 +3710,7 @@ fun SeitharolFullscreenVideoModal(
                                 }
                             }
 
-                            // Top Center-Left Custom Volume Slider + 1x/2x/3x Speed HUD
-                            com.seitharol.ui.components.SeitharolVideoVolumeAndSpeedHud(
-                                playbackSpeed = playerState.playbackSpeed,
-                                isMuted = playerState.isMuted,
-                                onToggleMute = { viewModel.toggleMute() },
-                                onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 54.dp)
-                                    .widthIn(min = 250.dp, max = 380.dp)
-                            )
+                            // Dynamic slide-down Volume + Boost HUD mounts globally in CascadeApp
 
                             // Center Transport Controls: Exact YouTube Circular Buttons
                             Row(
@@ -4276,6 +4265,7 @@ fun SeitharolFullscreenVideoModal(
 fun ExpandedLyricsModal(
     viewModel: CascadeViewModel,
     playerState: PlayerState,
+    onEditLyrics: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val track = playerState.currentTrack ?: return
@@ -4405,30 +4395,64 @@ fun ExpandedLyricsModal(
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(onClick = onDismiss)
-                            .testTag("minimize_lyrics_btn")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onEditLyrics)
                         ) {
-                            FullscreenMinimizeSvgIcon(
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Minimize",
-                                fontFamily = SyneFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit Lyrics",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Edit",
+                                    fontFamily = SyneFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onDismiss)
+                                .testTag("minimize_lyrics_btn")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                FullscreenMinimizeSvgIcon(
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Minimize",
+                                    fontFamily = SyneFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -4660,6 +4684,10 @@ fun PlayerAudioAdjustmentSheet(
     onSetTrackQuality: (com.seitharol.data.resolver.AudioQuality) -> Unit = {},
     playbackSpeed: Float = 1.0f,
     onSelectSpeed: (Float) -> Unit = {},
+    loudnessGainDb: Float = 0f,
+    isMuted: Boolean = false,
+    onToggleMute: () -> Unit = {},
+    onSelectLoudnessGain: (Float) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val state by settingsManager.state.collectAsState()
@@ -4809,6 +4837,22 @@ fun PlayerAudioAdjustmentSheet(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             Text(
+                text = "Volume & Audio Boost",
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            com.seitharol.ui.components.SeitharolVolumeBoostSelectorRow(
+                loudnessGainDb = loudnessGainDb,
+                isMuted = isMuted,
+                onToggleMute = onToggleMute,
+                onSelectBoostGainDb = onSelectLoudnessGain
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Text(
                 text = "Playback Speed",
                 fontWeight = FontWeight.SemiBold,
                 style = MaterialTheme.typography.titleSmall,
@@ -4841,28 +4885,33 @@ fun PlayerAudioAdjustmentSheet(
             ) {
                 com.seitharol.data.resolver.AudioQuality.values().forEach { quality ->
                     val isSelected = quality == activeQuality
-                    FilterChip(
-                        selected = isSelected,
+                    Surface(
                         onClick = { onSetTrackQuality(quality) },
-                        label = {
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
                                 text = when (quality) {
-                                    com.seitharol.data.resolver.AudioQuality.LOW -> "Data Saver"
+                                    com.seitharol.data.resolver.AudioQuality.LOW -> "Saver"
                                     com.seitharol.data.resolver.AudioQuality.NORMAL -> "Normal"
                                     com.seitharol.data.resolver.AudioQuality.HIGH -> "High (HQ)"
                                 },
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                             )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            labelColor = MaterialTheme.colorScheme.onSurface,
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -5082,14 +5131,14 @@ fun PlayerRelatedModalSheet(
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                                     Text(
-                                        text = "You might also like",
+                                        text = if (track.isVideoTrack) "Up Next & Related" else "Related tracks",
                                         fontFamily = SyneFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 18.sp,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Similar tracks • Tap to play without clearing Up Next",
+                                        text = "Tap to play without clearing Up Next",
                                         fontFamily = OutfitFontFamily,
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

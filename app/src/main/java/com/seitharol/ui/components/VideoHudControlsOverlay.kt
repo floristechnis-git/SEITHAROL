@@ -2,14 +2,18 @@ package com.seitharol.ui.components
 
 import android.content.Context
 import android.media.AudioManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
@@ -17,7 +21,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,15 +30,17 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Custom translucent top-bar Volume HUD + 1x / 2x / 3x playback speed strip matching the
- * reference media overlay design. Syncs bidirectionally with `AudioManager.STREAM_MUSIC`.
+ * Floating translucent slide-down Custom Volume + 1x / 2x / 3x Audio Volume Boost HUD.
+ * Appears ONLY briefly (for ~2.8s) when the user adjusts hardware volume or audio boost —
+ * never permanently pinned over video/movie playback frames.
  */
 @Composable
-fun SeitharolVideoVolumeAndSpeedHud(
-    playbackSpeed: Float,
+fun SeitharolDynamicVolumeBoostHud(
+    triggerTick: Long,
+    loudnessGainDb: Float,
     isMuted: Boolean,
     onToggleMute: () -> Unit,
-    onSelectSpeed: (Float) -> Unit,
+    onSelectBoostGainDb: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -51,63 +56,123 @@ fun SeitharolVideoVolumeAndSpeedHud(
             else (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.toFloat() ?: 7f) / maxVol.toFloat()
         )
     }
-    var isDraggingSlider by remember { mutableStateOf(false) }
+    var isVisible by remember { mutableStateOf(false) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(audioManager, isMuted) {
-        while (true) {
-            if (!isDraggingSlider && audioManager != null) {
-                val sysFrac = (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat())
-                    .coerceIn(0f, 1f)
-                currentVolFraction = if (isMuted) 0f else sysFrac
+    LaunchedEffect(triggerTick) {
+        if (triggerTick > 0L) {
+            if (audioManager != null) {
+                currentVolFraction = if (isMuted) 0f
+                else (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
             }
-            delay(280L)
+            isVisible = true
+            interactionNonce++
+        }
+    }
+
+    LaunchedEffect(isVisible, interactionNonce) {
+        if (isVisible) {
+            delay(2800L)
+            isVisible = false
         }
     }
 
     val volPercent = (currentVolFraction * 100f).roundToInt().coerceIn(0, 100)
+    val boostMultiplierLabel = when {
+        loudnessGainDb >= 15f -> "3x"
+        loudnessGainDb >= 6f -> "2x"
+        else -> "1x"
+    }
 
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xCC181A20),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+        modifier = modifier
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .widthIn(min = 240.dp, max = 380.dp)
+                .fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = if (isMuted || volPercent == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                    contentDescription = "Volume",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clickable { onToggleMute() }
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "$volPercent%",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontFamily = OutfitFontFamily,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (isMuted || volPercent == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = "Volume",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .clickable {
+                                    interactionNonce++
+                                    onToggleMute()
+                                }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isMuted) "Muted" else "Volume $volPercent%",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.5.sp,
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = "Audio Volume Boost",
+                            tint = if (loudnessGainDb > 0f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        listOf(0f to "1x", 9f to "2x", 18f to "3x").forEach { (gainDb, label) ->
+                            val isSelected = boostMultiplierLabel == label
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        interactionNonce++
+                                        onSelectBoostGainDb(gainDb)
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                    fontFamily = OutfitFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Slider(
                     value = currentVolFraction,
                     onValueChange = { nextFrac ->
-                        isDraggingSlider = true
+                        interactionNonce++
                         currentVolFraction = nextFrac.coerceIn(0f, 1f)
                         if (nextFrac > 0.02f && isMuted) {
                             onToggleMute()
@@ -117,49 +182,128 @@ fun SeitharolVideoVolumeAndSpeedHud(
                             audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
                         }
                     },
-                    onValueChangeFinished = { isDraggingSlider = false },
                     colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color(0xFF4C8DFF),
-                        inactiveTrackColor = Color.White.copy(alpha = 0.24f)
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
                     ),
                     modifier = Modifier
-                        .weight(1f)
-                        .height(26.dp)
+                        .fillMaxWidth()
+                        .height(24.dp)
                 )
+            }
+        }
+    }
+}
 
-                // Speed selector strip: [clock] 1x  2x  3x
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+@Composable
+fun SeitharolVolumeBoostSelectorRow(
+    loudnessGainDb: Float,
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
+    onSelectBoostGainDb: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val audioManager = remember(context) {
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    val maxVol = remember(audioManager) {
+        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+    }
+    var currentVolFraction by remember {
+        mutableFloatStateOf(
+            if (isMuted) 0f
+            else (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.toFloat() ?: 7f) / maxVol.toFloat()
+        )
+    }
+    val volPercent = (currentVolFraction * 100f).roundToInt().coerceIn(0, 100)
+    val activeTag = when {
+        loudnessGainDb >= 15f -> "3x"
+        loudnessGainDb >= 6f -> "2x"
+        else -> "1x"
+    }
+    val options = listOf(
+        Triple(0f, "1x", "Normal"),
+        Triple(9f, "2x", "+9 dB Boost"),
+        Triple(18f, "3x", "+18 dB Max")
+    )
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            IconButton(
+                onClick = onToggleMute,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = if (isMuted || volPercent == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    contentDescription = "Mute",
+                    tint = if (isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Slider(
+                value = currentVolFraction,
+                onValueChange = { nextFrac ->
+                    currentVolFraction = nextFrac.coerceIn(0f, 1f)
+                    if (nextFrac > 0.02f && isMuted) onToggleMute()
+                    val targetStep = (nextFrac.coerceIn(0f, 1f) * maxVol).roundToInt().coerceIn(0, maxVol)
+                    runCatching { audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0) }
+                },
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = if (isMuted) "Mute" else "$volPercent%",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            options.forEach { (gainDb, tag, desc) ->
+                val selected = activeTag == tag
+                Surface(
+                    onClick = { onSelectBoostGainDb(gainDb) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AccessTime,
-                        contentDescription = "Playback Speed",
-                        tint = Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size(14.dp)
-                    )
-                    listOf(1f to "1x", 2f to "2x", 3f to "3x").forEach { (speedVal, label) ->
-                        val isSelected = kotlin.math.abs(playbackSpeed - speedVal) < 0.08f
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (isSelected) Color.White.copy(alpha = 0.24f)
-                                    else Color.Transparent
-                                )
-                                .clickable { onSelectSpeed(speedVal) }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
-                                fontSize = 11.5.sp,
-                                fontFamily = OutfitFontFamily,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 9.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = tag,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = desc,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -173,32 +317,36 @@ fun SeitharolSpeedSelectorRow(
     onSelectSpeed: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val presets = listOf(0.75f to "0.75x", 1.0f to "1x", 1.5f to "1.5x", 2.0f to "2x", 3.0f to "3x")
+    val presets = listOf(0.75f to "0.75x", 1.0f to "1x", 1.25f to "1.25x", 1.5f to "1.5x", 2.0f to "2x")
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         presets.forEach { (spd, label) ->
             val selected = kotlin.math.abs(playbackSpeed - spd) < 0.05f
-            FilterChip(
-                selected = selected,
+            Surface(
                 onClick = { onSelectSpeed(spd) },
-                label = {
+                shape = RoundedCornerShape(11.dp),
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 9.dp)
+                ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    labelColor = MaterialTheme.colorScheme.onSurface,
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                modifier = Modifier.weight(1f)
-            )
+                }
+            }
         }
     }
 }

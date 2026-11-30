@@ -66,41 +66,59 @@
             android:orientation="horizontal"
             android:paddingTop="8dp">
 
-            <ImageButton
-                android:id="@+id/widget_prev"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@android:color/transparent"
-                android:contentDescription="Previous"
-                android:padding="5dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_skip_previous"
-                android:tint="#FFFFFF" />
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1">
 
-            <ImageButton
-                android:id="@+id/widget_play_pause"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:layout_weight="1"
-                android:background="@android:color/transparent"
-                android:contentDescription="Play or Pause"
-                android:padding="4dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_play"
-                android:tint="#FFFFFF" />
+                <ImageButton
+                    android:id="@+id/widget_prev"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_gravity="center"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Previous"
+                    android:padding="5dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_skip_previous"
+                    android:tint="#FFFFFF" />
+            </FrameLayout>
 
-            <ImageButton
-                android:id="@+id/widget_next"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:background="@android:color/transparent"
-                android:contentDescription="Next"
-                android:padding="5dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_skip_next"
-                android:tint="#FFFFFF" />
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1">
+
+                <ImageButton
+                    android:id="@+id/widget_play_pause"
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:layout_gravity="center"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Play or Pause"
+                    android:padding="4dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_play"
+                    android:tint="#FFFFFF" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1">
+
+                <ImageButton
+                    android:id="@+id/widget_next"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_gravity="center"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Next"
+                    android:padding="5dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_skip_next"
+                    android:tint="#FFFFFF" />
+            </FrameLayout>
         </LinearLayout>
     </LinearLayout>
 
@@ -126,7 +144,7 @@
                 android:background="@drawable/widget_bg_tile"
                 android:contentDescription="Library"
                 android:padding="10dp"
-                android:scaleType="fitCenter"
+                android:scaleType="centerInside"
                 android:src="@drawable/ic_widget_library" />
 
             <ImageButton
@@ -138,7 +156,7 @@
                 android:background="@drawable/widget_bg_tile"
                 android:contentDescription="Videos and Movies"
                 android:padding="10dp"
-                android:scaleType="fitCenter"
+                android:scaleType="centerInside"
                 android:src="@drawable/ic_widget_videos" />
         </LinearLayout>
 
@@ -157,7 +175,7 @@
                 android:background="@drawable/widget_bg_tile"
                 android:contentDescription="History"
                 android:padding="10dp"
-                android:scaleType="fitCenter"
+                android:scaleType="centerInside"
                 android:src="@drawable/ic_widget_history" />
 
             <ImageButton
@@ -169,7 +187,7 @@
                 android:background="@drawable/widget_bg_tile"
                 android:contentDescription="Liked"
                 android:padding="10dp"
-                android:scaleType="fitCenter"
+                android:scaleType="centerInside"
                 android:src="@drawable/ic_widget_star_outline" />
         </LinearLayout>
     </LinearLayout>

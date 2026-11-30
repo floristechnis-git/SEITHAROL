@@ -2411,6 +2411,7 @@ class CascadeViewModel(
     fun setEqualizerPreset(preset: EqualizerPreset) = playerManager.setEqualizerPreset(preset)
     fun setBassBoost(percent: Float) = playerManager.setBassBoost(percent)
     fun setLoudnessGain(gainDb: Float) = playerManager.setLoudnessGain(gainDb)
+    fun notifyVolumeAdjusted() = playerManager.notifyVolumeAdjusted()
     fun setSleepTimer(minutes: Int) = playerManager.setSleepTimer(minutes)
     fun pauseSleepTimer() = playerManager.pauseSleepTimer()
     fun resumeSleepTimer() = playerManager.resumeSleepTimer()

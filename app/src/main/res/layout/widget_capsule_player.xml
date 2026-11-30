@@ -53,21 +53,22 @@
         android:id="@+id/widget_play_pause"
         android:layout_width="36dp"
         android:layout_height="36dp"
+        android:layout_marginStart="4dp"
         android:background="@android:color/transparent"
         android:contentDescription="Play or Pause"
         android:padding="6dp"
-        android:scaleType="fitCenter"
+        android:scaleType="centerInside"
         android:src="@drawable/ic_play"
         android:tint="#FFFFFF" />
 
     <ImageButton
         android:id="@+id/widget_next"
-        android:layout_width="34dp"
-        android:layout_height="34dp"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
         android:background="@android:color/transparent"
         android:contentDescription="Next"
         android:padding="6dp"
-        android:scaleType="fitCenter"
+        android:scaleType="centerInside"
         android:src="@drawable/ic_skip_next"
         android:tint="#FFFFFF" />
 </LinearLayout>

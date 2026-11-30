@@ -24,6 +24,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -276,25 +277,20 @@ fun SearchScreen(
     val appPreferences = remember { com.example.data.AppPreferences(context) }
     val recentSearches by appPreferences.recentSearches.collectAsState()
 
-    val voiceSearchLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
-            if (spoken.isNotBlank()) {
-                textFieldValue = androidx.compose.ui.text.input.TextFieldValue(
-                    spoken,
-                    androidx.compose.ui.text.TextRange(spoken.length)
-                )
-                viewModel.setQueryImmediately(spoken)
-                if (currentProvider != com.example.ui.ProviderFilter.MOVIES) {
-                    appPreferences.addRecentSearch(spoken)
-                }
-            }
+    var showInAppVoiceDialog by remember { mutableStateOf(false) }
+
+    val recordAudioPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        com.example.MainActivity.suppressNextPiPOnLeave = false
+        if (granted) {
+            showInAppVoiceDialog = true
+        } else {
+            android.widget.Toast.makeText(
+                context,
+                "Allow microphone permission to use voice search",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -399,16 +395,36 @@ fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
+    val rootView = androidx.compose.ui.platform.LocalView.current
 
     val dismissSearchKeyboard = {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         runCatching {
+            androidx.core.view.ViewCompat.getWindowInsetsController(rootView)
+                ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        }
+        runCatching {
             val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-            val token = (context as? android.app.Activity)?.currentFocus?.windowToken
+            val token = rootView.windowToken
+                ?: (context as? android.app.Activity)?.currentFocus?.windowToken
                 ?: (context as? android.app.Activity)?.window?.decorView?.windowToken
             if (token != null) {
                 imm?.hideSoftInputFromWindow(token, 0)
+            }
+        }
+    }
+
+    val scrollDismissImeConnection = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPreScroll(
+                available: androidx.compose.ui.geometry.Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+            ): androidx.compose.ui.geometry.Offset {
+                if (kotlin.math.abs(available.y) > 2f) {
+                    dismissSearchKeyboard()
+                }
+                return androidx.compose.ui.geometry.Offset.Zero
             }
         }
     }
@@ -419,11 +435,8 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (viewModel.searchQuery.value.isBlank()) {
-            focusRequester.requestFocus()
-            keyboardController?.show()
-        }
+    LaunchedEffect(currentProvider, selectedTab) {
+        dismissSearchKeyboard()
     }
 
     LaunchedEffect(listState.isScrollInProgress) {
@@ -446,7 +459,9 @@ fun SearchScreen(
         val tabletHorizPad = com.seitharol.ui.components.adaptiveContentHorizontalPadding()
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(scrollDismissImeConnection),
             contentPadding = PaddingValues(bottom = 200.dp)
         ) {
             // Full-Width Search Bar
@@ -569,28 +584,16 @@ fun SearchScreen(
                         }
                         IconButton(
                             onClick = {
-                                val speechIntent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                    putExtra(
-                                        android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                                    )
-                                    putExtra(
-                                        android.speech.RecognizerIntent.EXTRA_LANGUAGE,
-                                        java.util.Locale.getDefault()
-                                    )
-                                    putExtra(
-                                        android.speech.RecognizerIntent.EXTRA_PROMPT,
-                                        "Speak song, video, artist, or movie..."
-                                    )
-                                }
-                                runCatching {
-                                    voiceSearchLauncher.launch(speechIntent)
-                                }.onFailure {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "Voice dictation unavailable on this device",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
+                                dismissSearchKeyboard()
+                                val hasMicPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.RECORD_AUDIO
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (hasMicPerm) {
+                                    showInAppVoiceDialog = true
+                                } else {
+                                    com.example.MainActivity.suppressNextPiPOnLeave = true
+                                    recordAudioPermLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
                                 }
                             },
                             modifier = Modifier
@@ -1638,6 +1641,25 @@ fun SearchScreen(
         )
     }
 
+    if (showInAppVoiceDialog) {
+        SeitharolInAppVoiceSearchDialog(
+            onDismiss = { showInAppVoiceDialog = false },
+            onResult = { spoken ->
+                showInAppVoiceDialog = false
+                if (spoken.isNotBlank()) {
+                    textFieldValue = androidx.compose.ui.text.input.TextFieldValue(
+                        spoken,
+                        androidx.compose.ui.text.TextRange(spoken.length)
+                    )
+                    viewModel.setQueryImmediately(spoken)
+                    if (currentProvider != com.example.ui.ProviderFilter.MOVIES) {
+                        appPreferences.addRecentSearch(spoken)
+                    }
+                }
+            }
+        )
+    }
+
     if (showCreatePlaylistDialog) {
         CreatePlaylistModal(
             onConfirm = { name ->
@@ -1747,4 +1769,196 @@ private fun SearchResultTrackCard(
         onRemoveDownloadClick = onRemoveDownloadClick,
         modifier = modifier
     )
+}
+
+@Composable
+private fun SeitharolInAppVoiceSearchDialog(
+    onDismiss: () -> Unit,
+    onResult: (String) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isAvailable = remember { android.speech.SpeechRecognizer.isRecognitionAvailable(context) }
+    var partialText by remember { mutableStateOf("Listening… Speak song, video, or movie") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var rmsLevel by remember { mutableFloatStateOf(0f) }
+    var listenAttempt by remember { mutableIntStateOf(0) }
+
+    if (isAvailable) {
+        DisposableEffect(listenAttempt) {
+            val recognizer = runCatching { android.speech.SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+            if (recognizer == null) {
+                errorMessage = "Speech service unavailable right now."
+                onDispose {}
+            } else {
+                val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(
+                        android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                    )
+                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault())
+                    putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                }
+                recognizer.setRecognitionListener(object : android.speech.RecognitionListener {
+                    override fun onReadyForSpeech(params: android.os.Bundle?) {
+                        errorMessage = null
+                        partialText = "Listening… Speak now"
+                    }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        rmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    }
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        partialText = "Processing speech…"
+                    }
+                    override fun onError(error: Int) {
+                        errorMessage = when (error) {
+                            android.speech.SpeechRecognizer.ERROR_NO_MATCH,
+                            android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Tap retry to speak again."
+                            android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
+                            else -> "Voice input interrupted. Tap retry."
+                        }
+                    }
+                    override fun onResults(results: android.os.Bundle?) {
+                        val spoken = results
+                            ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (spoken.isNotBlank()) {
+                            onResult(spoken)
+                        } else {
+                            errorMessage = "No words recognized. Tap retry."
+                        }
+                    }
+                    override fun onPartialResults(partialResults: android.os.Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (partial.isNotBlank()) {
+                            partialText = partial
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+                })
+                runCatching { recognizer.startListening(intent) }.onFailure {
+                    errorMessage = "Unable to start microphone listener."
+                }
+                onDispose {
+                    runCatching {
+                        recognizer.stopListening()
+                        recognizer.destroy()
+                    }
+                }
+            }
+        }
+    } else {
+        LaunchedEffect(Unit) {
+            errorMessage = "On-device or system voice recognition is unavailable."
+        }
+    }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(86.dp)
+                ) {
+                    val scaleSize = 60.dp + (22.dp * rmsLevel)
+                    if (errorMessage == null) {
+                        Box(
+                            modifier = Modifier
+                                .size(scaleSize)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (errorMessage != null) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Voice search",
+                                tint = if (errorMessage != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = if (errorMessage != null) "Voice Search" else "Listening",
+                    fontFamily = SyneFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = errorMessage ?: partialText,
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 14.sp,
+                    color = if (errorMessage != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel", maxLines = 1, softWrap = false)
+                    }
+                    if (errorMessage != null && isAvailable) {
+                        Button(
+                            onClick = {
+                                errorMessage = null
+                                partialText = "Listening… Speak now"
+                                listenAttempt++
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Retry", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

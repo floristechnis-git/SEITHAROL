@@ -89,10 +89,37 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (suppressNextPiPOnLeave) {
+            suppressNextPiPOnLeave = false
+            return
+        }
         val s = viewModel.playerState.value
         if (s.isPlaying && (s.isVideoMode || s.currentTrack?.isVideoTrack == true)) {
             enterPiPMode()
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val mgr = (application as? CascadeApplication)?.audioPlayerManager
+            if (mgr?.state?.value?.currentTrack != null) {
+                val am = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                if (am != null) {
+                    val dir = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) {
+                        android.media.AudioManager.ADJUST_RAISE
+                    } else {
+                        android.media.AudioManager.ADJUST_LOWER
+                    }
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, 0)
+                    if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP && mgr.state.value.isMuted) {
+                        mgr.setMuted(false)
+                    }
+                    mgr.notifyVolumeAdjusted()
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -102,6 +129,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         var hasShownSplashThisProcess = false
+        @Volatile
+        var suppressNextPiPOnLeave = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

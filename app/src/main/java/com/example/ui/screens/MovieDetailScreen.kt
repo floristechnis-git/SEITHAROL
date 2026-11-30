@@ -11,7 +11,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,13 +38,13 @@ import com.example.ui.theme.SyneFontFamily
 import com.example.R
 import com.seitharol.data.resolver.VidLinkRawMovieStreamer
 import com.seitharol.data.preferences.AppSettingsManager
+import com.seitharol.ui.components.UniversalMediaThumbnail
 import com.seitharol.util.ThumbnailTargetSize
 import com.seitharol.util.ThumbnailUrlOptimizer
 import kotlinx.coroutines.CancellationException
 
 /**
- * Dribbble-inspired Netflix/Prime-style Movie & TV Series Preview Screen
- * styled strictly with SEITHAROL's adaptive MaterialTheme (Syne + Outfit + MaterialTheme.colorScheme).
+ * Movie & TV Series Preview Screen styled with SEITHAROL's adaptive MaterialTheme.
  */
 @Composable
 fun MovieDetailScreen(
@@ -49,6 +52,7 @@ fun MovieDetailScreen(
     onBack: () -> Unit,
     onPlayMovie: (Track) -> Unit,
     onPlayEpisodeQueue: (List<Track>, Int) -> Unit,
+    onDownloadMovie: (Track) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val bgColor = MaterialTheme.colorScheme.background
@@ -68,12 +72,14 @@ fun MovieDetailScreen(
     var availableLanguages by remember(seedTrack.id) {
         mutableStateOf<List<VidLinkRawMovieStreamer.MovieAudioLanguage>>(emptyList())
     }
+    var availableProviders by remember(seedTrack.id) { mutableStateOf<List<String>>(emptyList()) }
     var selectedAudioLanguage by rememberSaveable(seedTrack.id) { mutableStateOf("") }
-    var isLanguagesLoading by remember(seedTrack.id) { mutableStateOf(false) }
-    var hasLanguageDiscoveryRun by remember(seedTrack.id) { mutableStateOf(false) }
+    var selectedProvider by rememberSaveable(seedTrack.id) { mutableStateOf("") }
+    var isDiscoveryLoading by remember(seedTrack.id) { mutableStateOf(false) }
     var isLanguageMenuExpanded by remember(seedTrack.id) { mutableStateOf(false) }
-    var languagesByTrackId by remember(seedTrack.id) {
-        mutableStateOf<Map<String, List<VidLinkRawMovieStreamer.MovieAudioLanguage>>>(emptyMap())
+    var isProviderMenuExpanded by remember(seedTrack.id) { mutableStateOf(false) }
+    var discoveryByTrackId by remember(seedTrack.id) {
+        mutableStateOf<Map<String, VidLinkRawMovieStreamer.MovieDetailDiscovery>>(emptyMap())
     }
 
     LaunchedEffect(seedTrack.id) {
@@ -104,34 +110,56 @@ fun MovieDetailScreen(
 
     LaunchedEffect(isLoading, languageTrack.id) {
         if (isLoading) return@LaunchedEffect
-        val cached = languagesByTrackId[languageTrack.id]
+        val cached = discoveryByTrackId[languageTrack.id]
         if (cached != null) {
-            availableLanguages = cached
-            if (selectedAudioLanguage.isNotBlank() && cached.none { it.code == selectedAudioLanguage }) {
+            availableLanguages = cached.languages
+            availableProviders = cached.providers
+            if (selectedAudioLanguage.isNotBlank() && cached.languages.none { it.code == selectedAudioLanguage }) {
                 selectedAudioLanguage = ""
             }
-            hasLanguageDiscoveryRun = true
+            if (selectedProvider.isNotBlank() && selectedProvider !in cached.providers) {
+                selectedProvider = ""
+            }
             return@LaunchedEffect
         }
-        isLanguagesLoading = true
-        hasLanguageDiscoveryRun = false
+        isDiscoveryLoading = true
         availableLanguages = emptyList()
+        availableProviders = emptyList()
         try {
-            val languages = VidLinkRawMovieStreamer.fetchAvailableAudioLanguages(languageTrack)
-            languagesByTrackId = languagesByTrackId + (languageTrack.id to languages)
-            availableLanguages = languages
-            if (selectedAudioLanguage.isNotBlank() && languages.none { it.code == selectedAudioLanguage }) {
+            val discovery = VidLinkRawMovieStreamer.fetchAvailableLanguagesAndProviders(languageTrack)
+            discoveryByTrackId = discoveryByTrackId + (languageTrack.id to discovery)
+            availableLanguages = discovery.languages
+            availableProviders = discovery.providers
+            if (selectedAudioLanguage.isNotBlank() && discovery.languages.none { it.code == selectedAudioLanguage }) {
                 selectedAudioLanguage = ""
             }
-            hasLanguageDiscoveryRun = true
+            if (selectedProvider.isNotBlank() && selectedProvider !in discovery.providers) {
+                selectedProvider = ""
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             availableLanguages = emptyList()
-            hasLanguageDiscoveryRun = true
+            availableProviders = emptyList()
         } finally {
-            isLanguagesLoading = false
+            isDiscoveryLoading = false
         }
+    }
+
+    fun buildTargetPlayableTrack(): Track {
+        val loaded = preview
+        val target = when {
+            loaded == null -> seedTrack.copy(preferredAudioLanguage = selectedAudioLanguage)
+            loaded.isSeries -> {
+                val seasonEps = activeSeason?.episodes.orEmpty()
+                val firstEp = seasonEps.firstOrNull()
+                    ?: VidLinkRawMovieStreamer.EpisodeItem(1, 1, "Episode 1", "", loaded.backdrop, loaded.runtime, "")
+                VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, firstEp, selectedAudioLanguage)
+            }
+            else -> VidLinkRawMovieStreamer.buildMoviePlayableTrack(loaded, selectedAudioLanguage)
+        }
+        VidLinkRawMovieStreamer.setPreferredProviderForTrack(target.id, selectedProvider.ifBlank { null })
+        return target
     }
 
     Box(
@@ -143,25 +171,21 @@ fun MovieDetailScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 140.dp)
         ) {
-            // 1. Hero Backdrop Banner blending smoothly into SEITHAROL theme background
+            // 1. Hero Backdrop Banner (uncropped 16:9 / portrait-safe framing) blending smoothly into SEITHAROL theme background
             item(key = "hero_banner") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(310.dp)
+                        .aspectRatio(16f / 9f)
+                        .heightIn(min = 220.dp, max = 300.dp)
                 ) {
-                    AsyncImage(
-                        model = ThumbnailUrlOptimizer.optimize(
-                            preview?.backdrop?.ifBlank { preview?.poster } ?: seedTrack.artUrl,
-                            thumbnailSettings.thumbnailQuality,
-                            ThumbnailTargetSize.HERO_LARGE,
-                            context
-                        ),
+                    UniversalMediaThumbnail(
+                        artUrl = preview?.backdrop?.ifBlank { preview?.poster } ?: seedTrack.artUrl,
+                        isVideo = true,
+                        preventPortraitCrop = true,
                         contentDescription = preview?.title ?: seedTrack.title,
-                        placeholder = appLogoPainter,
-                        error = appLogoPainter,
-                        fallback = appLogoPainter,
                         contentScale = ContentScale.Crop,
+                        targetSize = ThumbnailTargetSize.HERO_LARGE,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -169,7 +193,7 @@ fun MovieDetailScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(96.dp)
+                            .height(92.dp)
                             .align(Alignment.TopCenter)
                             .background(
                                 Brush.verticalGradient(
@@ -182,13 +206,13 @@ fun MovieDetailScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(175.dp)
+                            .height(165.dp)
                             .align(Alignment.BottomCenter)
                             .background(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
                                         0.0f to Color.Transparent,
-                                        0.55f to bgColor.copy(alpha = 0.72f),
+                                        0.55f to bgColor.copy(alpha = 0.76f),
                                         1.0f to bgColor
                                     )
                                 )
@@ -217,7 +241,7 @@ fun MovieDetailScreen(
                         }
                     }
 
-                    // Bottom-Aligned Poster + Title & Key Metadata
+                    // Bottom-Aligned Poster + Title & Key Metadata (without genre/format badge tag)
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -231,8 +255,8 @@ fun MovieDetailScreen(
                             shadowElevation = 8.dp,
                             color = surfaceColor,
                             modifier = Modifier
-                                .width(92.dp)
-                                .height(134.dp)
+                                .width(88.dp)
+                                .height(132.dp)
                         ) {
                             AsyncImage(
                                 model = ThumbnailUrlOptimizer.optimize(
@@ -245,7 +269,7 @@ fun MovieDetailScreen(
                                 placeholder = appLogoPainter,
                                 error = appLogoPainter,
                                 fallback = appLogoPainter,
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -255,34 +279,13 @@ fun MovieDetailScreen(
                                 .weight(1f)
                                 .padding(bottom = 4.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = primaryColor.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = if (preview?.isSeries == true || VidLinkRawMovieStreamer.isSeriesTrack(seedTrack)) {
-                                        "TV SERIES"
-                                    } else {
-                                        "MOVIE"
-                                    },
-                                    color = primaryColor,
-                                    fontFamily = OutfitFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                    letterSpacing = 0.8.sp,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
                             Text(
                                 text = preview?.title ?: seedTrack.title,
                                 color = onBgColor,
                                 fontFamily = SyneFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 22.sp,
-                                lineHeight = 26.sp,
+                                fontSize = 21.sp,
+                                lineHeight = 25.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -333,7 +336,7 @@ fun MovieDetailScreen(
                 }
             }
 
-            // 2. Primary Play CTA & Genre Pills
+            // 2. Primary Play + Download CTA Row & Language + Source Provider Controls
             item(key = "play_cta") {
                 Column(
                     modifier = Modifier
@@ -345,134 +348,210 @@ fun MovieDetailScreen(
                     val ctaLabel = when {
                         isLoading -> "Loading details..."
                         isSeries && firstEp != null -> "Play S${firstEp.season} · E${firstEp.number}"
-                        isSeries -> "Play Season 1 · Episode 1"
+                        isSeries -> "Play S1 · E1"
                         else -> "Play Movie"
                     }
 
-                    Button(
-                        onClick = {
-                            val loaded = preview
-                            if (loaded != null) {
-                                if (loaded.isSeries) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                val loaded = preview
+                                if (loaded != null && loaded.isSeries) {
                                     val seasonEps = activeSeason?.episodes.orEmpty()
                                     if (seasonEps.isNotEmpty()) {
-                                        val queue = seasonEps.map { VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, it, selectedAudioLanguage) }
+                                        val queue = seasonEps.map { ep ->
+                                            VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, ep, selectedAudioLanguage).also { t ->
+                                                VidLinkRawMovieStreamer.setPreferredProviderForTrack(t.id, selectedProvider.ifBlank { null })
+                                            }
+                                        }
                                         onPlayEpisodeQueue(queue, 0)
                                     } else {
-                                        val ep1 = VidLinkRawMovieStreamer.EpisodeItem(1, 1, "Episode 1", "", loaded.backdrop, loaded.runtime, "")
-                                        onPlayMovie(VidLinkRawMovieStreamer.buildEpisodePlayableTrack(loaded, ep1, selectedAudioLanguage))
+                                        onPlayMovie(buildTargetPlayableTrack())
                                     }
                                 } else {
-                                    onPlayMovie(VidLinkRawMovieStreamer.buildMoviePlayableTrack(loaded, selectedAudioLanguage))
+                                    onPlayMovie(buildTargetPlayableTrack())
                                 }
+                            },
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = primaryColor,
+                                contentColor = onPrimaryColor
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            if (isLoading) {
+                                CircularProgressIndicator(
+                                    color = onPrimaryColor,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
                             } else {
-                                onPlayMovie(seedTrack.copy(preferredAudioLanguage = selectedAudioLanguage))
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
                             }
-                        },
-                        enabled = !isLoading,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = primaryColor,
-                            contentColor = onPrimaryColor
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                color = onPrimaryColor,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
+                            Text(
+                                text = ctaLabel,
+                                fontFamily = SyneFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
-                        } else {
+                        }
+
+                        OutlinedButton(
+                            onClick = { onDownloadMovie(buildTargetPlayableTrack()) },
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(48.dp)
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Download",
+                                modifier = Modifier.size(19.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Save",
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                        Text(
-                            text = ctaLabel,
-                            fontFamily = SyneFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Audio language",
-                        color = secondaryText,
-                        fontFamily = OutfitFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { isLanguageMenuExpanded = true },
-                            enabled = true,
-                            shape = RoundedCornerShape(13.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (isLanguagesLoading) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { isLanguageMenuExpanded = true },
+                                shape = RoundedCornerShape(13.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Language,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = when {
+                                        isDiscoveryLoading && availableLanguages.isEmpty() -> "Audio..."
+                                        selectedAudioLanguage.isBlank() -> "Audio: Auto"
+                                        else -> availableLanguages.firstOrNull { it.code == selectedAudioLanguage }?.label
+                                            ?: VidLinkRawMovieStreamer.audioLanguageLabel(selectedAudioLanguage)
+                                    },
+                                    fontFamily = OutfitFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = "Select audio language",
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                            Text(
-                                text = when {
-                                    isLanguagesLoading -> "Finding available languages..."
-                                    selectedAudioLanguage.isBlank() -> "Auto (provider default)"
-                                    else -> availableLanguages.firstOrNull { it.code == selectedAudioLanguage }?.label
-                                        ?: VidLinkRawMovieStreamer.audioLanguageLabel(selectedAudioLanguage)
-                                },
-                                fontFamily = OutfitFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.Default.ArrowDropDown,
-                                contentDescription = "Select audio language"
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = isLanguageMenuExpanded,
-                            onDismissRequest = { isLanguageMenuExpanded = false },
-                            modifier = Modifier.fillMaxWidth(0.9f)
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Auto (provider default)", fontFamily = OutfitFontFamily) },
-                                onClick = {
-                                    selectedAudioLanguage = ""
-                                    isLanguageMenuExpanded = false
-                                }
-                            )
-                            availableLanguages.forEach { language ->
+                            DropdownMenu(
+                                expanded = isLanguageMenuExpanded,
+                                onDismissRequest = { isLanguageMenuExpanded = false }
+                            ) {
                                 DropdownMenuItem(
-                                    text = { Text(language.label, fontFamily = OutfitFontFamily) },
+                                    text = { Text("Auto (Best available)", fontFamily = OutfitFontFamily) },
                                     onClick = {
-                                        selectedAudioLanguage = language.code
+                                        selectedAudioLanguage = ""
                                         isLanguageMenuExpanded = false
                                     }
                                 )
+                                availableLanguages.forEach { language ->
+                                    DropdownMenuItem(
+                                        text = { Text(language.label, fontFamily = OutfitFontFamily) },
+                                        onClick = {
+                                            selectedAudioLanguage = language.code
+                                            isLanguageMenuExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (hasLanguageDiscoveryRun && !isLanguagesLoading && availableLanguages.isEmpty()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "No alternate audio languages were reported by the available providers.",
-                            color = secondaryText,
-                            fontFamily = OutfitFontFamily,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp
-                        )
+
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { isProviderMenuExpanded = true },
+                                shape = RoundedCornerShape(13.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Public,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (selectedProvider.isBlank()) "Source: Auto" else selectedProvider,
+                                    fontFamily = OutfitFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = "Select stream provider",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = isProviderMenuExpanded,
+                                onDismissRequest = { isProviderMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Auto (Fastest server)", fontFamily = OutfitFontFamily) },
+                                    onClick = {
+                                        selectedProvider = ""
+                                        isProviderMenuExpanded = false
+                                    }
+                                )
+                                val providerChoices = availableProviders.ifEmpty {
+                                    listOf("VidLink", "Videasy", "VidZee", "VixSrc", "Dahmer", "Stremio", "Archive.org", "YouTube")
+                                }
+                                providerChoices.forEach { providerName ->
+                                    DropdownMenuItem(
+                                        text = { Text(providerName, fontFamily = OutfitFontFamily) },
+                                        onClick = {
+                                            selectedProvider = providerName
+                                            isProviderMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     val genres = preview?.genres.orEmpty()

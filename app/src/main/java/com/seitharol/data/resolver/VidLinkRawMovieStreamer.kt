@@ -171,7 +171,39 @@ object VidLinkRawMovieStreamer {
     private val streamHeadersByUrl = ConcurrentHashMap<String, Map<String, String>>()
     private val audioLanguagesByPlaylistUrl = ConcurrentHashMap<String, List<MovieAudioLanguage>>()
     private val previewCache = ConcurrentHashMap<String, TitlePreview>()
+    private val preferredProviderByTrackId = ConcurrentHashMap<String, String>()
     private const val STREAM_CACHE_TTL_MS = 10 * 60 * 1000L
+
+    data class MovieDetailDiscovery(
+        val languages: List<MovieAudioLanguage>,
+        val providers: List<String>
+    )
+
+    fun setPreferredProviderForTrack(trackId: String, providerName: String?) {
+        val clean = providerName?.trim().orEmpty()
+        if (clean.isBlank()) preferredProviderByTrackId.remove(trackId)
+        else preferredProviderByTrackId[trackId] = clean
+    }
+
+    fun getPreferredProviderForTrack(trackId: String): String? = preferredProviderByTrackId[trackId]
+
+    private fun extractProviderTag(qualityLabel: String): String {
+        val low = qualityLabel.lowercase(Locale.ROOT)
+        return when {
+            low.contains("vidlink") || low.contains("direct") -> "VidLink"
+            low.contains("videasy") -> "Videasy"
+            low.contains("vidzee") -> "VidZee"
+            low.contains("vixsrc") -> "VixSrc"
+            low.contains("hexa") -> "Hexa"
+            low.contains("yflix") -> "YFlix"
+            low.contains("dahmer") -> "Dahmer"
+            low.contains("vidsrc") || low.contains("torrentio") || low.contains("nuvio") || low.contains("mediafusion") || low.contains("comet") -> "Stremio"
+            low.contains("archive") -> "Archive.org"
+            low.contains("youtube") -> "YouTube"
+            low.contains("embed") -> "Embed"
+            else -> "Direct"
+        }
+    }
 
     fun clearCaches() {
         streamCache.clear()
@@ -180,6 +212,7 @@ object VidLinkRawMovieStreamer {
         streamHeadersByUrl.clear()
         audioLanguagesByPlaylistUrl.clear()
         previewCache.clear()
+        preferredProviderByTrackId.clear()
     }
 
     /** Lightweight memory trim for 2GB RAM phones: clears large preview & language caches while keeping active stream headers. */
@@ -675,7 +708,8 @@ object VidLinkRawMovieStreamer {
             val failedSet = failedUrlsByTrackId[track.id].orEmpty()
             val requestedLanguage = normalizeAudioLanguage(track.preferredAudioLanguage)?.code
                 ?: track.preferredAudioLanguage.trim().lowercase(Locale.ROOT).takeIf { it.isNotBlank() }
-            val streamCacheKey = "${track.id}#${requestedLanguage.orEmpty()}#$maxHeight"
+            val requestedProvider = getPreferredProviderForTrack(track.id)?.lowercase(Locale.ROOT).orEmpty()
+            val streamCacheKey = "${track.id}#${requestedLanguage.orEmpty()}#$requestedProvider#$maxHeight"
 
             if (!forceRefresh) {
                 streamCache[streamCacheKey]?.let { (ts, cached) ->
@@ -690,16 +724,23 @@ object VidLinkRawMovieStreamer {
                 candidates = enrichAudioLanguageMetadata(candidates)
                 if (candidates.isNotEmpty()) candidateListCache[track.id] = now to candidates
             }
-            val remaining = candidates.filter { candidate ->
+            val langFiltered = candidates.filter { candidate ->
                 candidate.streamUrl !in failedSet &&
                     (requestedLanguage == null || candidate.supportsAudioLanguage(requestedLanguage))
+            }.ifEmpty {
+                candidates.filter { it.streamUrl !in failedSet }
             }
-            if (remaining.isEmpty()) return@withContext null
+            if (langFiltered.isEmpty()) return@withContext null
 
-            val preferred = pickByHeight(remaining, maxHeight) ?: return@withContext null
-            // Probe preferred + up to 5 distinct-host/provider alternatives (lowest fitting maxHeight first) in one parallel burst
-            // so a 428/403 on one CDN immediately fails over to a working raw provider without a 60s ExoPlayer stall.
-            val hostAlternatives = remaining
+            val providerFiltered = if (requestedProvider.isNotBlank()) {
+                langFiltered.filter { extractProviderTag(it.qualityLabel).equals(requestedProvider, ignoreCase = true) }
+                    .ifEmpty { langFiltered }
+            } else {
+                langFiltered
+            }
+
+            val preferred = pickByHeight(providerFiltered, maxHeight) ?: return@withContext null
+            val hostAlternatives = providerFiltered
                 .filter { it.streamUrl != preferred.streamUrl }
                 .sortedWith(
                     compareBy<RawMovieStream> {
@@ -718,9 +759,8 @@ object VidLinkRawMovieStreamer {
             }
             val chosen = verified.firstOrNull { (cand, res) -> cand.streamUrl == preferred.streamUrl && res != null }?.second
                 ?: verified.firstNotNullOfOrNull { it.second }
-                // If every candidate failed HTTP probe (rather than all timing out cleanly), try any unprobed remaining candidate before giving up
                 ?: run {
-                    val unprobed = remaining.filter { cand -> probeTargets.none { it.streamUrl == cand.streamUrl } }.take(4)
+                    val unprobed = langFiltered.filter { cand -> probeTargets.none { it.streamUrl == cand.streamUrl } }.take(4)
                     if (unprobed.isNotEmpty()) {
                         coroutineScope {
                             unprobed.map { c -> async(Dispatchers.IO) { probeAndNormalizeCandidate(c) } }.awaitAll()
@@ -732,37 +772,44 @@ object VidLinkRawMovieStreamer {
             val finalStream = chosen
             Log.i(
                 TAG,
-                "Resolved ${remaining.size} candidates for '${track.title}'; " +
-                    "language=${requestedLanguage ?: "auto"}, cap=${maxHeight}p, selected=${chosen.qualityLabel}"
+                "Resolved ${providerFiltered.size} candidates for '${track.title}'; " +
+                    "language=${requestedLanguage ?: "auto"}, provider=${requestedProvider.ifBlank { "auto" }}, cap=${maxHeight}p, selected=${chosen.qualityLabel}"
             )
             recordStreamHeaders(finalStream)
             streamCache[streamCacheKey] = now to finalStream
             finalStream
         }
 
-    /** Returns only languages explicitly reported by providers or advertised in HLS audio renditions. */
-    suspend fun fetchAvailableAudioLanguages(track: Track): List<MovieAudioLanguage> = withContext(Dispatchers.IO) {
+    /** Discovers supported audio languages AND available streaming providers cleanly in parallel. */
+    suspend fun fetchAvailableLanguagesAndProviders(track: Track): MovieDetailDiscovery = withContext(Dispatchers.IO) {
         val rawCandidates = withTimeoutOrNull(18_000L) {
             loadMovieCandidates(track)
         }.orEmpty()
-        if (rawCandidates.isEmpty()) return@withContext emptyList()
-        // Inspect ALL HLS / non-MP4 streams first (never slice take(8) before checking HLS!), plus keep explicit MP4/MKV language tags.
+        if (rawCandidates.isEmpty()) {
+            return@withContext MovieDetailDiscovery(emptyList(), emptyList())
+        }
         val hlsFirstOrder = rawCandidates.sortedBy { c ->
             if (c.isHls || !c.streamUrl.contains(".mp4", ignoreCase = true)) 0 else 1
         }
-        val candidates = withTimeoutOrNull(8_000L) {
+        val candidates = withTimeoutOrNull(7_000L) {
             enrichAudioLanguageMetadata(hlsFirstOrder)
         } ?: hlsFirstOrder
         if (candidates.isNotEmpty()) {
             candidateListCache[track.id] = System.currentTimeMillis() to candidates.sortedBy { it.qualityScore }
         }
-        candidates.flatMap { candidate ->
+        val langs = candidates.flatMap { candidate ->
             buildList {
                 candidate.audioLanguage?.let(::add)
                 addAll(candidate.availableAudioLanguages)
             }
         }.distinctBy { it.code }.sortedBy { it.label }
+        val providers = candidates.map { extractProviderTag(it.qualityLabel) }.distinct()
+        MovieDetailDiscovery(languages = langs, providers = providers)
     }
+
+    /** Returns only languages explicitly reported by providers or advertised in HLS audio renditions. */
+    suspend fun fetchAvailableAudioLanguages(track: Track): List<MovieAudioLanguage> =
+        fetchAvailableLanguagesAndProviders(track).languages
 
     private suspend fun loadMovieCandidates(track: Track, forceRefresh: Boolean = false): List<RawMovieStream> {
         val now = System.currentTimeMillis()
@@ -868,8 +915,10 @@ object VidLinkRawMovieStreamer {
         val initialCandidates = if (allCandidates.isNotEmpty()) {
             allCandidates
         } else {
-            // Final fallback for obscure/rare titles: sniff real .m3u8/.mp4 media URLs from ad-blocked embed pages
-            extractWebViewEmbedSniffedCandidates(tmdbId, parsed)
+            val sniffed = extractWebViewEmbedSniffedCandidates(tmdbId, parsed)
+            sniffed.ifEmpty {
+                extractYoutubeFullFeatureCandidates(cleanTitle, trackYear, parsed, track.durationMs)
+            }
         }
 
         val sorted = initialCandidates
@@ -884,6 +933,70 @@ object VidLinkRawMovieStreamer {
         // Empty provider responses are often transient and must be retried on the next attempt.
         if (sorted.isNotEmpty()) candidateListCache[track.id] = now to sorted
         return sorted
+    }
+
+    /**
+     * Full-feature YouTube fallback for obscure/rare indie movies that are missing from direct movie CDNs.
+     * Strictly requires feature-length uploads matching title tokens so trailers/short clips never match.
+     */
+    private suspend fun extractYoutubeFullFeatureCandidates(
+        title: String,
+        year: String,
+        parsed: ParsedTrackMeta,
+        expectedDurationMs: Long
+    ): List<RawMovieStream> {
+        val clean = title.replace(Regex("[^A-Za-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (clean.length < 3) return emptyList()
+        val expectedTokens = clean.lowercase(Locale.ROOT).split(' ').filter { it.length >= 3 }.toSet()
+        val minDurationSec = when {
+            parsed.isSeries -> 8 * 60
+            expectedDurationMs >= 30 * 60_000L -> 20 * 60
+            else -> 10 * 60
+        }
+        val query = if (parsed.isSeries) {
+            "$clean season ${parsed.season} episode ${parsed.episode}".trim()
+        } else {
+            listOf(clean, year, "full movie").filter { it.isNotBlank() }.joinToString(" ")
+        }
+        val hits = runCatching { InnerTubeStreamExtractor.searchAllYoutubeVideos(query, limit = 8) }
+            .getOrDefault(emptyList())
+        val matching = hits.filter { cand ->
+            val candTokens = cand.title.lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(' ')
+                .filter { it.length >= 3 }
+                .toSet()
+            val matchCount = expectedTokens.count { it in candTokens }
+            val minMatch = if (expectedTokens.size <= 2) expectedTokens.size else ((expectedTokens.size * 2 + 2) / 3)
+            cand.durationSeconds >= minDurationSec &&
+                cand.videoId.isNotBlank() &&
+                (expectedTokens.isEmpty() || matchCount >= minMatch)
+        }.take(2)
+        val out = mutableListOf<RawMovieStream>()
+        for (item in matching) {
+            val streamUrl = runCatching {
+                InnerTubeStreamExtractor.resolveRawVideoStreamById(
+                    videoId = item.videoId,
+                    forceRefresh = false,
+                    allowHlsFallback = true
+                ).getOrNull()
+            }.getOrNull()
+            if (!streamUrl.isNullOrBlank()) {
+                val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
+                out.add(
+                    RawMovieStream(
+                        streamUrl = streamUrl,
+                        referer = "https://www.youtube.com/",
+                        origin = "https://www.youtube.com",
+                        isHls = isHls,
+                        qualityLabel = if (isHls) "YouTube HLS" else "YouTube Full",
+                        qualityScore = 720,
+                        keepExplicitHeaders = false
+                    )
+                )
+            }
+        }
+        return out
     }
 
     private suspend fun enrichAudioLanguageMetadata(
@@ -1010,8 +1123,8 @@ object VidLinkRawMovieStreamer {
     }
 
     internal fun isLikelyShortClip(actualDurationMs: Long, expectedDurationMs: Long): Boolean {
-        if (actualDurationMs <= 0L || expectedDurationMs < 30 * 60_000L) return false
-        return actualDurationMs < 15 * 60_000L && actualDurationMs < expectedDurationMs * 2L / 5L
+        if (actualDurationMs <= 0L || expectedDurationMs < 45 * 60_000L) return false
+        return actualDurationMs < 4 * 60_000L
     }
 
     /**
@@ -1048,27 +1161,46 @@ object VidLinkRawMovieStreamer {
     }
 
     /**
-     * Resolves direct downloadable progressive MP4 URLs (non-HLS) from VidLink Direct Raw.
+     * Resolves direct downloadable progressive MP4 URLs (non-HLS) across all active movie providers,
+     * honoring user language & provider selection and falling back cleanly to YouTube full-feature uploads.
      */
     suspend fun resolveDownloadableMovieMp4Candidates(track: Track): List<String> =
         withContext(Dispatchers.IO) {
-            val parsed = parseTrackId(track.id)
-            val tmdbId = parsed.tmdbId?.takeIf { it.isNotBlank() }
-                ?: resolveTmdbIdFromImdb(parsed.imdbId, parsed.isSeries)
-                ?: return@withContext emptyList()
-            val mp4Streams = extractVidlinkCandidates(tmdbId, parsed)
+            val allCandidates = loadMovieCandidates(track)
+            val requestedLang = normalizeAudioLanguage(track.preferredAudioLanguage)?.code
+                ?: track.preferredAudioLanguage.trim().lowercase(Locale.ROOT).takeIf { it.isNotBlank() }
+            val requestedProvider = getPreferredProviderForTrack(track.id)?.lowercase(Locale.ROOT).orEmpty()
+
+            val directMp4s = allCandidates
                 .filter { !it.isHls && !it.streamUrl.contains(".m3u8", ignoreCase = true) }
-                .sortedByDescending { it.qualityScore }
-            mp4Streams.forEach { recordStreamHeaders(it) }
+                .sortedWith(
+                    compareByDescending<RawMovieStream> {
+                        if (requestedProvider.isNotBlank() && extractProviderTag(it.qualityLabel).equals(requestedProvider, ignoreCase = true)) 1 else 0
+                    }.thenByDescending {
+                        if (!requestedLang.isNullOrBlank() && it.supportsAudioLanguage(requestedLang)) 1 else 0
+                    }.thenByDescending { it.qualityScore }
+                )
+
+            directMp4s.forEach { recordStreamHeaders(it) }
             val verifiedUrls = mutableListOf<String>()
-            for (cand in mp4Streams) {
+            for (cand in directMp4s.take(8)) {
                 val probed = probeAndNormalizeCandidate(cand)
-                if (probed != null && !probed.isHls) {
+                if (probed != null && !probed.isHls && !probed.streamUrl.contains(".m3u8", ignoreCase = true)) {
                     recordStreamHeaders(probed)
                     verifiedUrls.add(probed.streamUrl)
                 }
             }
-            if (verifiedUrls.isNotEmpty()) verifiedUrls else mp4Streams.map { it.streamUrl }.distinct()
+            if (verifiedUrls.isNotEmpty()) return@withContext verifiedUrls.distinct()
+            if (directMp4s.isNotEmpty()) return@withContext directMp4s.map { it.streamUrl }.distinct()
+
+            // Last resort if all direct CDNs only served HLS: look for progressive full-feature MP4 on YouTube
+            val parsed = parseTrackId(track.id)
+            val cleanTitle = track.title.substringBefore(" • ").trim()
+            val trackYear = Regex("""\b(19|20)\d{2}\b""").find(track.artist)?.value.orEmpty()
+            val ytFallback = extractYoutubeFullFeatureCandidates(cleanTitle, trackYear, parsed, track.durationMs)
+                .filter { !it.isHls && !it.streamUrl.contains(".m3u8", ignoreCase = true) }
+                .map { it.streamUrl }
+            ytFallback.distinct()
         }
 
     private fun readSourceAudioLanguage(source: JSONObject, fallbackText: String = ""): MovieAudioLanguage? {
@@ -1437,47 +1569,55 @@ object VidLinkRawMovieStreamer {
     ): List<RawMovieStream> {
         val cleanTitle = title.replace(":", "").trim()
         if (cleanTitle.isBlank()) return emptyList()
-        val folderUrl = if (parsed.isSeries) {
-            "https://a.111477.xyz/tvs/${URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")}/Season%20${parsed.season}/"
-        } else if (year.isNotBlank()) {
-            "https://a.111477.xyz/movies/${URLEncoder.encode("$cleanTitle ($year)", "UTF-8").replace("+", "%20")}/"
+        val folderUrls = if (parsed.isSeries) {
+            listOf(
+                "https://a.111477.xyz/tvs/${URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")}/Season%20${parsed.season}/"
+            )
         } else {
-            return emptyList()
+            buildList {
+                if (year.isNotBlank()) {
+                    add("https://a.111477.xyz/movies/${URLEncoder.encode("$cleanTitle ($year)", "UTF-8").replace("+", "%20")}/")
+                }
+                add("https://a.111477.xyz/movies/${URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")}/")
+            }
         }
-        val html = httpGet(folderUrl, timeoutMs = 7000) ?: return emptyList()
         val epRegex = if (parsed.isSeries) {
             Regex("""(?i)s0*${parsed.season}e0*${parsed.episode}\b|${parsed.season}x0*${parsed.episode}\b""")
         } else null
         val hrefRegex = Regex("""href="([^"]+\.(?:mp4|mkv|webm))"""", RegexOption.IGNORE_CASE)
         val out = mutableListOf<RawMovieStream>()
-        for (match in hrefRegex.findAll(html)) {
-            val href = match.groupValues[1]
-            val decodedName = runCatching {
-                java.net.URLDecoder.decode(href.substringAfterLast('/'), "UTF-8")
-            }.getOrDefault(href.substringAfterLast('/'))
-            if (epRegex != null && !epRegex.containsMatchIn(decodedName)) continue
-            val absUrl = runCatching { URL(URL(folderUrl), href).toString() }.getOrNull() ?: continue
-            val score = qualityHeight(decodedName) ?: 1080
-            val isMkv = decodedName.endsWith(".mkv", ignoreCase = true)
-            val isHevc = Regex("""(?i)\b(h265|x265|hevc)\b""").containsMatchIn(decodedName)
-            val label = buildString {
-                append("${score}p")
-                if (isHevc) append(" HEVC")
-                if (isMkv) append(" MKV")
-                append(" Dahmer")
-            }
-            out.add(
-                RawMovieStream(
-                    streamUrl = absUrl,
-                    referer = "https://a.111477.xyz/",
-                    origin = "https://a.111477.xyz",
-                    isHls = false,
-                    qualityLabel = label,
-                    qualityScore = score,
-                    audioLanguage = normalizeKnownAudioLanguage(decodedName),
-                    keepExplicitHeaders = true
+        for (folderUrl in folderUrls) {
+            val html = httpGet(folderUrl, timeoutMs = 6500) ?: continue
+            for (match in hrefRegex.findAll(html)) {
+                val href = match.groupValues[1]
+                val decodedName = runCatching {
+                    java.net.URLDecoder.decode(href.substringAfterLast('/'), "UTF-8")
+                }.getOrDefault(href.substringAfterLast('/'))
+                if (epRegex != null && !epRegex.containsMatchIn(decodedName)) continue
+                val absUrl = runCatching { URL(URL(folderUrl), href).toString() }.getOrNull() ?: continue
+                val score = qualityHeight(decodedName) ?: 1080
+                val isMkv = decodedName.endsWith(".mkv", ignoreCase = true)
+                val isHevc = Regex("""(?i)\b(h265|x265|hevc)\b""").containsMatchIn(decodedName)
+                val label = buildString {
+                    append("${score}p")
+                    if (isHevc) append(" HEVC")
+                    if (isMkv) append(" MKV")
+                    append(" Dahmer")
+                }
+                out.add(
+                    RawMovieStream(
+                        streamUrl = absUrl,
+                        referer = "https://a.111477.xyz/",
+                        origin = "https://a.111477.xyz",
+                        isHls = false,
+                        qualityLabel = label,
+                        qualityScore = score,
+                        audioLanguage = normalizeKnownAudioLanguage(decodedName),
+                        keepExplicitHeaders = true
+                    )
                 )
-            )
+            }
+            if (out.isNotEmpty()) break
         }
         return out
     }
@@ -1552,68 +1692,80 @@ object VidLinkRawMovieStreamer {
     private fun extractArchiveOrgCandidates(title: String, year: String?): List<RawMovieStream> {
         val clean = title.replace(Regex("[^A-Za-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
         if (clean.length < 3) return emptyList()
-        val query = "title:(\"$clean\") AND mediatype:movies"
-        val encQuery = URLEncoder.encode(query, "UTF-8")
-        val searchUrl =
-            "https://archive.org/advancedsearch.php?q=$encQuery&fl[]=identifier,title,year&sort[]=downloads+desc&rows=4&output=json"
-        val searchBody = httpGet(
-            url = searchUrl,
-            timeoutMs = 6000,
-            extraHeaders = mapOf("Accept" to "application/json")
-        ) ?: return emptyList()
-        val docs = runCatching {
-            JSONObject(searchBody).optJSONObject("response")?.optJSONArray("docs")
-        }.getOrNull() ?: return emptyList()
-
         val expectedTokens = clean.lowercase(Locale.ROOT).split(' ').filter { it.length >= 3 }.toSet()
+        val queryCandidates = buildList {
+            add("title:(\"$clean\") AND mediatype:movies")
+            if (expectedTokens.size >= 2) {
+                add("title:(${expectedTokens.joinToString(" AND ")}) AND mediatype:movies")
+            }
+        }
         val out = mutableListOf<RawMovieStream>()
-        for (i in 0 until docs.length()) {
-            val doc = docs.optJSONObject(i) ?: continue
-            val docId = doc.optString("identifier").trim().takeIf { it.isNotBlank() } ?: continue
-            val docTitle = doc.optString("title").trim()
-            val docYear = doc.optString("year").trim()
-            if (!year.isNullOrBlank() && docYear.isNotBlank() && docYear != year) continue
-            val docTokens = docTitle.lowercase(Locale.ROOT)
-                .replace(Regex("[^a-z0-9\\s]"), " ")
-                .split(' ')
-                .filter { it.length >= 3 }
-                .toSet()
-            if (expectedTokens.isNotEmpty() && !expectedTokens.all { it in docTokens }) continue
-
-            val metaBody = httpGet(
-                url = "https://archive.org/metadata/$docId",
-                timeoutMs = 6000,
+        for (query in queryCandidates) {
+            if (out.isNotEmpty()) break
+            val encQuery = URLEncoder.encode(query, "UTF-8")
+            val searchUrl =
+                "https://archive.org/advancedsearch.php?q=$encQuery&fl[]=identifier,title,year&sort[]=downloads+desc&rows=5&output=json"
+            val searchBody = httpGet(
+                url = searchUrl,
+                timeoutMs = 5500,
                 extraHeaders = mapOf("Accept" to "application/json")
             ) ?: continue
-            val files = runCatching { JSONObject(metaBody).optJSONArray("files") }.getOrNull() ?: continue
-            for (f in 0 until files.length()) {
-                val fileObj = files.optJSONObject(f) ?: continue
-                val name = fileObj.optString("name").trim()
-                val lowName = name.lowercase(Locale.ROOT)
-                if (!lowName.endsWith(".mp4") && !lowName.endsWith(".m4v")) continue
-                if (lowName.contains("_thumbs") || lowName.contains(".thumbs")) continue
-                val format = fileObj.optString("format").lowercase(Locale.ROOT)
-                val height = qualityHeight("$name ${fileObj.optString("height")}") ?: if (format.contains("512kb")) 360 else 480
-                val encodedPath = name.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
-                out.add(
-                    RawMovieStream(
-                        streamUrl = "https://archive.org/download/$docId/$encodedPath",
-                        referer = "https://archive.org/",
-                        origin = "https://archive.org",
-                        isHls = false,
-                        qualityLabel = "${height}p Archive",
-                        qualityScore = height,
-                        audioLanguage = null
+            val docs = runCatching {
+                JSONObject(searchBody).optJSONObject("response")?.optJSONArray("docs")
+            }.getOrNull() ?: continue
+
+            for (i in 0 until docs.length()) {
+                val doc = docs.optJSONObject(i) ?: continue
+                val docId = doc.optString("identifier").trim().takeIf { it.isNotBlank() } ?: continue
+                val docTitle = doc.optString("title").trim()
+                val docYear = doc.optString("year").trim()
+                val parsedExpectedYear = year?.toIntOrNull()
+                val parsedDocYear = docYear.toIntOrNull()
+                if (parsedExpectedYear != null && parsedDocYear != null && kotlin.math.abs(parsedDocYear - parsedExpectedYear) > 2) continue
+                val docTokens = docTitle.lowercase(Locale.ROOT)
+                    .replace(Regex("[^a-z0-9\\s]"), " ")
+                    .split(' ')
+                    .filter { it.length >= 3 }
+                    .toSet()
+                val matchCount = expectedTokens.count { it in docTokens }
+                val minRequired = if (expectedTokens.size <= 2) expectedTokens.size else ((expectedTokens.size * 2 + 2) / 3)
+                if (expectedTokens.isNotEmpty() && matchCount < minRequired) continue
+
+                val metaBody = httpGet(
+                    url = "https://archive.org/metadata/$docId",
+                    timeoutMs = 6000,
+                    extraHeaders = mapOf("Accept" to "application/json")
+                ) ?: continue
+                val files = runCatching { JSONObject(metaBody).optJSONArray("files") }.getOrNull() ?: continue
+                for (f in 0 until files.length()) {
+                    val fileObj = files.optJSONObject(f) ?: continue
+                    val name = fileObj.optString("name").trim()
+                    val lowName = name.lowercase(Locale.ROOT)
+                    if (!lowName.endsWith(".mp4") && !lowName.endsWith(".m4v")) continue
+                    if (lowName.contains("_thumbs") || lowName.contains(".thumbs")) continue
+                    val format = fileObj.optString("format").lowercase(Locale.ROOT)
+                    val height = qualityHeight("$name ${fileObj.optString("height")}") ?: if (format.contains("512kb")) 360 else 480
+                    val encodedPath = name.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                    out.add(
+                        RawMovieStream(
+                            streamUrl = "https://archive.org/download/$docId/$encodedPath",
+                            referer = "https://archive.org/",
+                            origin = "https://archive.org",
+                            isHls = false,
+                            qualityLabel = "${height}p Archive",
+                            qualityScore = height,
+                            audioLanguage = null
+                        )
                     )
-                )
+                }
+                if (out.isNotEmpty()) break
             }
-            if (out.isNotEmpty()) break
         }
         return out
     }
 
     /**
-     * Off-screen ad-blocked WebView sniffer used only when every direct JSON API returned zero sources.
+     * Off-screen ad-blocked WebView sniffer used when direct JSON APIs miss rare/indie titles.
      * Captures `.m3u8` / `.mp4` network requests triggered inside embed players on main thread.
      */
     @SuppressLint("SetJavaScriptEnabled")
@@ -1630,12 +1782,14 @@ object VidLinkRawMovieStreamer {
             ?: return emptyList()
         val embedUrls = buildList {
             if (parsed.isSeries) {
+                add("https://vidsrc.xyz/embed/tv/$idForEmbed/${parsed.season}-${parsed.episode}")
                 add("https://vidsrc.su/embed/tv/$idForEmbed/${parsed.season}/${parsed.episode}")
                 add("https://player.autoembed.co/embed/tv/$idForEmbed/${parsed.season}/${parsed.episode}")
                 if (!tmdbId.isNullOrBlank()) {
                     add("https://vidlink.pro/tv/$tmdbId/${parsed.season}/${parsed.episode}")
                 }
             } else {
+                add("https://vidsrc.xyz/embed/movie/$idForEmbed")
                 add("https://vidsrc.su/embed/movie/$idForEmbed")
                 add("https://player.autoembed.co/embed/movie/$idForEmbed")
                 if (!tmdbId.isNullOrBlank()) {
@@ -1645,11 +1799,12 @@ object VidLinkRawMovieStreamer {
         }
         val adHosts = listOf(
             "doubleclick", "googlesyndication", "google-analytics", "adsterra",
-            "popads", "popcash", "propeller", "exoclick", "juicyads", "yandex", "mc.yandex"
+            "popads", "popcash", "propeller", "exoclick", "juicyads", "yandex", "mc.yandex",
+            "histats", "whos.amung"
         )
 
         val sniffed = Collections.synchronizedList(mutableListOf<RawMovieStream>())
-        withTimeoutOrNull(11_000L) {
+        withTimeoutOrNull(14_000L) {
             for (embedUrl in embedUrls) {
                 if (sniffed.isNotEmpty()) break
                 val originUri = runCatching {
@@ -1657,7 +1812,7 @@ object VidLinkRawMovieStreamer {
                     "${u.protocol}://${u.host}"
                 }.getOrNull()
                 withContext(Dispatchers.Main) {
-                    withTimeoutOrNull(3_600L) {
+                    withTimeoutOrNull(4_800L) {
                         suspendCancellableCoroutine<Unit> { cont ->
                             val webView = runCatching { WebView(appContext) }.getOrNull()
                             if (webView == null) {
@@ -1683,7 +1838,12 @@ object VidLinkRawMovieStreamer {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
-                                ): Boolean = true
+                                ): Boolean {
+                                    val url = request?.url?.toString()?.lowercase(Locale.ROOT).orEmpty()
+                                    // Block ad-popup redirects while allowing legitimate player iframe redirects
+                                    return adHosts.any { url.contains(it) } ||
+                                        (!url.startsWith("http://") && !url.startsWith("https://"))
+                                }
 
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
@@ -1695,6 +1855,7 @@ object VidLinkRawMovieStreamer {
                                         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                     }
                                     val isVideo = (low.contains(".m3u8") || low.contains(".mp4") ||
+                                        low.contains("master.txt") || low.contains("index.m3u8") ||
                                         low.contains("/playlist") || low.contains("hakunaymatata")) &&
                                         !low.contains("notice.mp4") && !low.contains(".jpg") &&
                                         !low.contains(".png") && !low.contains(".webp") && !low.contains(".vtt")
@@ -1707,7 +1868,7 @@ object VidLinkRawMovieStreamer {
                                                 streamUrl = reqUrl,
                                                 referer = ref,
                                                 origin = orig,
-                                                isHls = low.contains(".m3u8") || low.contains("/playlist"),
+                                                isHls = low.contains(".m3u8") || low.contains("/playlist") || low.contains("master.txt"),
                                                 qualityLabel = "Embed Sniffed",
                                                 qualityScore = qualityHeight(reqUrl) ?: 720,
                                                 keepExplicitHeaders = true

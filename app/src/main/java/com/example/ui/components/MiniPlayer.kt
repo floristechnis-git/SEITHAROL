@@ -122,11 +122,10 @@ fun MiniPlayer(
         }
 
     if (isVideoMini) {
-        // Attached 16:9 sharp-cornered video frame + right capsule controls matching reference UI
-        val isDark = LocalIsDarkTheme.current
-        val capsuleBg = if (isDark) Color(0xFF282630) else Color(0xFFD5D2DC)
-        val capsuleFg = if (isDark) Color.White else Color(0xFF1A1921)
-        val capsuleSub = if (isDark) Color.White.copy(alpha = 0.72f) else Color(0xFF4A4754)
+        // Attached 16:9 sharp-cornered video frame + right capsule styled consistently in SEITHAROL MaterialTheme
+        val capsuleBg = MaterialTheme.colorScheme.surfaceVariant
+        val capsuleFg = MaterialTheme.colorScheme.onSurface
+        val capsuleSub = MaterialTheme.colorScheme.onSurfaceVariant
 
         Row(
             modifier = swipeModifier.testTag("mini_player_bar"),
@@ -166,7 +165,7 @@ fun MiniPlayer(
                 }
             }
 
-            // Attached right capsule pill
+            // Attached right capsule pill strictly matching audio MiniPlayer surface & button styling
             Surface(
                 modifier = Modifier
                     .weight(1f)
@@ -174,11 +173,11 @@ fun MiniPlayer(
                 shape = RoundedCornerShape(
                     topStart = 0.dp,
                     bottomStart = 0.dp,
-                    topEnd = 30.dp,
-                    bottomEnd = 30.dp
+                    topEnd = 22.dp,
+                    bottomEnd = 22.dp
                 ),
                 color = capsuleBg,
-                shadowElevation = 8.dp
+                shadowElevation = 10.dp
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Row(
@@ -219,7 +218,7 @@ fun MiniPlayer(
                             Text(
                                 text = track.artist,
                                 color = capsuleSub,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontFamily = OutfitFontFamily,
                                 maxLines = 1,
                                 softWrap = false,
@@ -235,14 +234,13 @@ fun MiniPlayer(
                             )
                         }
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
 
-                        // Circular Play/Pause button matching reference
+                        // Play / Pause matching Seitharol primary tonal MiniPlayer button
                         Surface(
                             onClick = onTogglePlay,
                             shape = CircleShape,
-                            color = Color.Transparent,
-                            border = BorderStroke(1.5.dp, capsuleFg.copy(alpha = 0.6f)),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                             modifier = Modifier
                                 .size(34.dp)
                                 .testTag("mini_player_play_pause")
@@ -250,7 +248,7 @@ fun MiniPlayer(
                             Box(contentAlignment = Alignment.Center) {
                                 if (playerState.isBuffering && !playerState.isPausedWhileLoading) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(28.dp),
+                                        modifier = Modifier.size(26.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                         strokeWidth = 2.dp
                                     )
@@ -267,8 +265,8 @@ fun MiniPlayer(
                                         playerState.isEnded -> "Replay"
                                         else -> "Play"
                                     },
-                                    tint = capsuleFg,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -276,7 +274,7 @@ fun MiniPlayer(
                         IconButton(
                             onClick = onNext,
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(34.dp)
                                 .testTag("mini_player_next")
                         ) {
                             Icon(
@@ -292,7 +290,7 @@ fun MiniPlayer(
                         progress = { progress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 18.dp)
+                            .padding(end = 14.dp)
                             .height(2.dp)
                             .align(Alignment.BottomStart),
                         color = MaterialTheme.colorScheme.primary,

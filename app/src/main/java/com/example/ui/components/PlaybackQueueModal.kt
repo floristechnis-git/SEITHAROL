@@ -547,39 +547,52 @@ fun PlaybackQueueModal(
                                         )
                                     }
 
-                                    if (queue.size > 1) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                                    var showQueueItemMenu by remember(track.id, index) { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(
+                                            onClick = { showQueueItemMenu = true },
+                                            modifier = Modifier.size(30.dp)
                                         ) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (index > 0) viewModel.moveTrack(index, index - 1)
-                                                },
-                                                enabled = index > 0,
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.KeyboardArrowUp,
-                                                    contentDescription = "Move Up",
-                                                    tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                                    modifier = Modifier.size(18.dp)
+                                            Icon(
+                                                imageVector = Icons.Default.MoreVert,
+                                                contentDescription = "Queue options",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showQueueItemMenu,
+                                            onDismissRequest = { showQueueItemMenu = false },
+                                            modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+                                        ) {
+                                            if (index > 0) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Move up", color = MaterialTheme.colorScheme.onSurface) },
+                                                    leadingIcon = { Icon(Icons.Default.KeyboardArrowUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                                    onClick = {
+                                                        showQueueItemMenu = false
+                                                        viewModel.moveTrack(index, index - 1)
+                                                    }
                                                 )
                                             }
-                                            IconButton(
-                                                onClick = {
-                                                    if (index < queue.lastIndex) viewModel.moveTrack(index, index + 1)
-                                                },
-                                                enabled = index < queue.lastIndex,
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                                    contentDescription = "Move Down",
-                                                    tint = if (index < queue.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                                    modifier = Modifier.size(18.dp)
+                                            if (index < queue.lastIndex) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Move down", color = MaterialTheme.colorScheme.onSurface) },
+                                                    leadingIcon = { Icon(Icons.Default.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                                    onClick = {
+                                                        showQueueItemMenu = false
+                                                        viewModel.moveTrack(index, index + 1)
+                                                    }
                                                 )
                                             }
+                                            DropdownMenuItem(
+                                                text = { Text("Remove from queue", color = MaterialTheme.colorScheme.error) },
+                                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    showQueueItemMenu = false
+                                                    viewModel.removeFromQueue(index)
+                                                }
+                                            )
                                         }
                                     }
                                 }

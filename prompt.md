@@ -1,4 +1,4 @@
-# Fresh new issues:
+# Old:
 - In video playing I want new UI for miniplayer, ask me if I didn't paste a reerence image (miniplayer).
 - In upnext we have the bin button which waste a lot of space for the video name so remove that bin and design the slide left to show button style which was there in other pages.
 - Remove explore/related button when playing movie
@@ -16,3 +16,19 @@
 - On search bar add a mic button that can be use for disctate.
 - Offline files also sharable now.
 - Lyrics sync was a big problem in our app. If we can cmpletely fix that and also be able to sync offline and have no chances to be break then we can try these
+
+# New:
+- You adopted the UI of the video miniplayer directy without considering theme and adopted button and div styles.
+- I noticed that you made worst the audio controls, I asked the audio div to show up on audio adjust like in professional app instead of generic traditional volume bar, the 1x ,2x , 3x was about boosting audio volume, but your's is a div that alwayways appeared on a video/movie frame, it was a few second slide down like traditional one does not a fixed, remove that fixed thing from frame.
+- most of the UI/UX are broken cause you didn't consider about the limited width available and the button names you used, the UI in 'lyrics','playback timer', 'playerscreen adjustment' other pages.
+- Sometimes keyboard stays active in different page activated by Search page but it is always listening to specific condition so transition, scrolling pages doesn't end it.
+- Sometimes song freezes and never continue on a mid play in background play.
+- The widget's UI/UX also broken cause you didn't consider about the mobile width limitation, all buttons in widget have squezed width and normal height.
+- Remove the movie tag in movie preview and more like this from our app.
+- Still some movies can't be played like "The cnchanted mountain"
+- Still there is Thumbnail of Movie cropping issue and (language+ provider + shortclip + download issue, very unprofessional non standard and bad UX).
+- Add a AI engine to search/chat/suggest songs, videos and movies with context "nvidia/nemotron-3.5-super-vl:free" vision will be there and is loaded from kilo free tier, It can search and direcly provide open buttons for pages like artist/video/movie/song , AI name will be Clavis. The prototype UI for this AI will be provided and make sure you add a 'Ask' in the nav . You will make the changes of theme colours and UI and UX for the best.
+- The UI/UX of the onboarding of the app is no more professional, standard it has created a relatively confusing bad UX pages, make it minimal, standard and creative.
+- Make our app super smooth, light, RAM efficient and fast.
+- Every page has a bad UX segment for example the upnext slide left to remove has bad ux, act as a senior expert UI/UX designer and inspect closely and fix all.
+- Our app often stops on opening other apps, whatsapp notifications, and also while playing on lock screen often. When I click to mic in search panel the app directly throw me out of the app, look so heavy so glitches. Fix it like a expert architectural software engineer.

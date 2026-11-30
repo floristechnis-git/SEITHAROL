@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 enum class AppDestination(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Default.Home),
     SEARCH("Search", Icons.Default.Search),
+    ASK("Ask", Icons.Default.AutoAwesome),
     LIBRARY("Library", Icons.Default.VideoLibrary),
     PROFILE("Profile", Icons.Default.Person)
 }
@@ -254,13 +255,19 @@ fun CascadeApp(
 
     val rootFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val rootKeyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val rootView = androidx.compose.ui.platform.LocalView.current
 
     val dismissGlobalKeyboard = {
         rootFocusManager.clearFocus(force = true)
         rootKeyboardController?.hide()
         runCatching {
+            androidx.core.view.ViewCompat.getWindowInsetsController(rootView)
+                ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        }
+        runCatching {
             val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-            val token = (context as? android.app.Activity)?.currentFocus?.windowToken
+            val token = rootView.windowToken
+                ?: (context as? android.app.Activity)?.currentFocus?.windowToken
                 ?: (context as? android.app.Activity)?.window?.decorView?.windowToken
             if (token != null) {
                 imm?.hideSoftInputFromWindow(token, 0)
@@ -574,6 +581,9 @@ fun CascadeApp(
                             dismissGlobalKeyboard()
                             viewModel.playQueue(queue, startIndex, isPlaylist = true)
                             expandFullPlayer()
+                        },
+                        onDownloadMovie = { playableTrack ->
+                            viewModel.startDownload(playableTrack, com.example.data.model.DownloadTier.VIDEO_MP4)
                         }
                     )
                 }
@@ -675,6 +685,50 @@ fun CascadeApp(
                                 }
                             )
                         }
+                        AppDestination.ASK -> {
+                            BackHandler { currentDestination = AppDestination.HOME }
+                            val likedForClavis by viewModel.likedTracks.collectAsState()
+                            val recentSummary = remember(playerState.currentTrack?.id, likedForClavis) {
+                                buildString {
+                                    playerState.currentTrack?.let { tr ->
+                                        append("Now playing: ${tr.title} by ${tr.artist}. ")
+                                    }
+                                    if (likedForClavis.isNotEmpty()) {
+                                        append("Favorites include: ")
+                                        append(likedForClavis.take(4).joinToString { "${it.title} (${it.artist})" })
+                                    }
+                                }.trim()
+                            }
+                            val askDockClearance = when {
+                                isTabletViewport && playerState.currentTrack != null -> 94.dp
+                                isTabletViewport -> 18.dp
+                                playerState.currentTrack != null -> 148.dp
+                                else -> 86.dp
+                            }
+                            com.seitharol.ui.ask.ClavisAskScreen(
+                                recentMediaSummary = recentSummary,
+                                bottomPadding = askDockClearance,
+                                onPlayTrack = { chosenTrack ->
+                                    dismissGlobalKeyboard()
+                                    viewModel.playTrack(chosenTrack)
+                                    expandFullPlayer()
+                                },
+                                onOpenMovieDetail = { movieTrack ->
+                                    dismissGlobalKeyboard()
+                                    currentSubScreen = SubScreen.MovieDetail(movieTrack)
+                                },
+                                onOpenArtist = { artistName, isChannel ->
+                                    dismissGlobalKeyboard()
+                                    currentSubScreen = SubScreen.Artist(artistName, isChannel = isChannel)
+                                },
+                                onSearchInApp = { searchQ ->
+                                    dismissGlobalKeyboard()
+                                    viewModel.setQueryImmediately(searchQ)
+                                    previousDestination = currentDestination
+                                    currentDestination = AppDestination.SEARCH
+                                }
+                            )
+                        }
                         AppDestination.LIBRARY -> {
                             BackHandler { currentDestination = AppDestination.HOME }
                             LibraryScreen(
@@ -761,7 +815,7 @@ fun CascadeApp(
                     Surface(
                         modifier = Modifier
                             .padding(bottom = 16.dp, top = 4.dp)
-                            .width(236.dp)
+                            .width(292.dp)
                             .height(60.dp)
                             .testTag("mobile_floating_nav"),
                         shape = RoundedCornerShape(30.dp),
@@ -770,8 +824,10 @@ fun CascadeApp(
                         shadowElevation = 12.dp
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.SpaceAround,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AppDestination.values().forEach { dest ->
@@ -783,7 +839,7 @@ fun CascadeApp(
                                     Color(0xFFFFFFFF).copy(alpha = 0.65f)
                                 }
                                 Surface(
-                                    modifier = Modifier.size(44.dp),
+                                    modifier = Modifier.size(42.dp),
                                     shape = CircleShape,
                                     color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                     onClick = {
@@ -1022,6 +1078,19 @@ fun CascadeApp(
                 )
             }
         }
+
+        com.seitharol.ui.components.SeitharolDynamicVolumeBoostHud(
+            triggerTick = playerState.volumeHudTriggerTick,
+            loudnessGainDb = playerState.loudnessGainDb,
+            isMuted = playerState.isMuted,
+            onToggleMute = { viewModel.toggleMute() },
+            onSelectBoostGainDb = { gainDb -> viewModel.setLoudnessGain(gainDb) },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, top = 8.dp)
+                .zIndex(650f)
+        )
     }
 }
 

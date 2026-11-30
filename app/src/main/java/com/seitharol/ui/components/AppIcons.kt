@@ -18,6 +18,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -36,7 +38,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import com.example.R
 import com.seitharol.data.preferences.AppSettingsManager
 import com.seitharol.util.ThumbnailTargetSize
@@ -244,6 +250,7 @@ fun UniversalMediaThumbnail(
     contentDescription: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
     targetSize: ThumbnailTargetSize = ThumbnailTargetSize.LIST_THUMB,
+    preventPortraitCrop: Boolean = isVideo,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -274,23 +281,84 @@ fun UniversalMediaThumbnail(
 
     when {
         videoFrame != null -> {
-            Image(
-                bitmap = videoFrame!!,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                modifier = modifier
-            )
+            val frame = videoFrame!!
+            val isPortraitFrame = preventPortraitCrop && frame.height > (frame.width * 1.05f)
+            if (isPortraitFrame) {
+                Box(modifier = modifier.background(Color(0xFF101114)), contentAlignment = Alignment.Center) {
+                    Image(
+                        bitmap = frame,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().alpha(0.32f)
+                    )
+                    Image(
+                        bitmap = frame,
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                Image(
+                    bitmap = frame,
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    modifier = modifier
+                )
+            }
         }
         artUrl.isNotBlank() && !LocalVideoFrameCache.isLocalVideoSource(artUrl) -> {
-            AsyncImage(
-                model = optimizedArtUrl,
-                contentDescription = contentDescription,
-                placeholder = appLogoPainter,
-                error = appLogoPainter,
-                fallback = appLogoPainter,
-                contentScale = contentScale,
-                modifier = modifier
-            )
+            if (preventPortraitCrop && contentScale == ContentScale.Crop) {
+                val request = remember(optimizedArtUrl, context) {
+                    ImageRequest.Builder(context)
+                        .data(optimizedArtUrl)
+                        .crossfade(false)
+                        .build()
+                }
+                val painter = rememberAsyncImagePainter(
+                    model = request,
+                    placeholder = appLogoPainter,
+                    error = appLogoPainter,
+                    fallback = appLogoPainter
+                )
+                val intrinsic = painter.intrinsicSize
+                val isPortraitArt = painter.state is AsyncImagePainter.State.Success &&
+                    intrinsic.width > 0f &&
+                    intrinsic.height > intrinsic.width * 1.05f
+                if (isPortraitArt) {
+                    Box(modifier = modifier.background(Color(0xFF101114)), contentAlignment = Alignment.Center) {
+                        Image(
+                            painter = painter,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().alpha(0.30f)
+                        )
+                        Image(
+                            painter = painter,
+                            contentDescription = contentDescription,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    Image(
+                        painter = painter,
+                        contentDescription = contentDescription,
+                        contentScale = contentScale,
+                        modifier = modifier
+                    )
+                }
+            } else {
+                AsyncImage(
+                    model = optimizedArtUrl,
+                    contentDescription = contentDescription,
+                    placeholder = appLogoPainter,
+                    error = appLogoPainter,
+                    fallback = appLogoPainter,
+                    contentScale = contentScale,
+                    modifier = modifier
+                )
+            }
         }
         else -> {
             Image(

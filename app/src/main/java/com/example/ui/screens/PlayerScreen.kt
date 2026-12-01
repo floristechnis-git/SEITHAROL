@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
@@ -5131,7 +5132,7 @@ fun PlayerRelatedModalSheet(
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                                     Text(
-                                        text = if (track.isVideoTrack) "Up Next & Related" else "Related tracks",
+                                        text = if (currentTrack.isVideoTrack) "Up Next & Related" else "Related tracks",
                                         fontFamily = SyneFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 18.sp,
